@@ -164,6 +164,12 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
       const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       assert.ok(documentWidth <= viewport.width, `unexpected dashboard overflow at ${viewport.width}px`);
     }
+    await page.getByRole("button", { name: /Apri elenco ticket/ }).click();
+    assert.equal(
+      (await page.locator(".breadcrumbs").innerText()).replace(/\s*\/\s*/g, " / ").replace(/\s+/g, " ").trim(),
+      "NOVA / Gestione Applicativa L2 / Control Tower / Ticket NOVA",
+    );
+    await page.getByRole("button", { name: "Control Tower" }).click();
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.getByRole("button", { name: "Tutta la coda" }).click();
     const ticketCard = page.locator(".operational-ticket").filter({ hasText: "INC1004836" });
@@ -208,7 +214,7 @@ test("closed history supports diagnosis, read-only detail, full timeline, and su
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   try {
     await page.goto(webBaseUrl, { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "Storico ticket chiusi" }).click();
+    await page.getByRole("button", { name: "Storico ticket" }).click();
     await page.getByRole("heading", { name: "Storico ticket chiusi" }).waitFor();
     await page.getByRole("searchbox", { name: "Ricerca testuale" }).fill("Liquidazione timeout");
     assert.equal(await page.locator(".history-ticket-card").count(), 1);

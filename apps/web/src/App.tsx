@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ALLOWED_TRANSITIONS,
   type ClosedTicketHistoryEntry,
@@ -393,6 +393,11 @@ export default function App() {
       : page === "history" ? "Storico ticket chiusi"
         : page === "configuration" ? "Configurazione Control Tower"
         : selected?.number ?? "Ticket";
+  const breadcrumbTrail = page === "tickets"
+    ? ["NOVA", "Gestione Applicativa L2", "Control Tower", "Ticket NOVA"]
+    : page === "ticket" && detailReturnPage === "tickets"
+      ? ["NOVA", "Gestione Applicativa L2", "Control Tower", "Ticket NOVA", selected?.number ?? "Ticket"]
+      : ["NOVA", "Gestione Applicativa L2", pageTitle];
 
   return (
     <div className="app-shell">
@@ -407,10 +412,10 @@ export default function App() {
             <span className="nav-icon">⌂</span> Control Tower
           </button>
           <button className={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>
-            <span className="nav-icon">▤</span> Storico ticket chiusi
+            <span className="nav-icon">▤</span> Storico ticket
           </button>
           <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")}>
-            <span className="nav-icon">⚙</span> Configurazione Control Tower
+            <span className="nav-icon">⚙</span> Configurazione
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -420,7 +425,14 @@ export default function App() {
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumbs">NOVA <span>/</span> Gestione Applicativa L2 <span>/</span> <b>{pageTitle}</b></div>
+          <div className="breadcrumbs">
+            {breadcrumbTrail.map((part, index) => (
+              <Fragment key={part}>
+                {index > 0 && <span>/</span>}
+                {index === breadcrumbTrail.length - 1 ? <b>{part}</b> : part}
+              </Fragment>
+            ))}
+          </div>
           <div className="topbar-right">
             <span className="environment-pill"><span /> AMBIENTE LOCALE</span>
             <div className="avatar">L2</div>
@@ -1340,20 +1352,6 @@ export function TicketDetailView({
             )}
           </section>
 
-          <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
-            <div className="timeline" aria-label="Tracciabilità cronologica">
-              {ticket.events.map((event) => (
-                <div className="timeline-item" key={event.id}>
-                  <span className={event.event_type === "verification" ? "timeline-dot verify" : "timeline-dot"} />
-                  <div className="timeline-content">
-                    <div className="timeline-top"><strong>{eventLabel(event)}</strong><time>{formatDate(event.created_at)}</time></div>
-                    <p>{event.description}</p><small>{event.actor}</small>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
         </div>
 
         <aside className="detail-aside">
@@ -1396,6 +1394,21 @@ export function TicketDetailView({
               <div><dt>Chi</dt><dd>{ticket.next_action_owner?.trim() || "Non assegnato"}</dd></div>
               <div><dt>Quando ricontrollare</dt><dd>{ticket.next_check_at ? formatDate(ticket.next_check_at) : "Non pianificato"}</dd></div>
             </dl>
+          </section>
+
+          <section className="content-card timeline-card">
+            <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
+            <div className="timeline" aria-label="Tracciabilità cronologica">
+              {ticket.events.map((event) => (
+                <div className="timeline-item" key={event.id}>
+                  <span className={event.event_type === "verification" ? "timeline-dot verify" : "timeline-dot"} />
+                  <div className="timeline-content">
+                    <div className="timeline-top"><strong>{eventLabel(event)}</strong><time>{formatDate(event.created_at)}</time></div>
+                    <p>{event.description}</p><small>{event.actor}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
         </aside>
       </div>

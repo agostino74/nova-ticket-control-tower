@@ -191,6 +191,10 @@ test("ticket detail keeps operational inputs central and puts summaries in the r
   assert.match(html, /Cosa succede adesso\?/);
   assert.match(html, /Priorità operativa interna/);
   assert.match(html, /SLA DEMO consumato/);
+  const mainColumn = html.split('<aside class="detail-aside">')[0];
+  const rightColumn = html.split('<aside class="detail-aside">')[1];
+  assert.doesNotMatch(mainColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
+  assert.ok(rightColumn.indexOf("Cosa succede adesso?") < rightColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY"));
   assert.match(html, /50%/);
   assert.match(html, /140/);
   assert.match(html, /SLA DEMO/);
@@ -364,5 +368,9 @@ test("closed ticket detail is read-only and shows every verification in chronolo
   assert.ok(html.indexOf("Verifica #2") < html.indexOf("Verifica #3"));
   assert.ok(html.indexOf("Problema ancora presente") < html.indexOf("Soluzione verificata."));
   assert.match(html, /Chiusura dopo esito positivo/);
+  const mainColumn = html.split('<aside class="detail-aside">')[0];
+  const rightColumn = html.split('<aside class="detail-aside">')[1];
+  assert.doesNotMatch(mainColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
+  assert.ok(rightColumn.indexOf("Situazione L2 alla chiusura") < rightColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY"));
   assert.doesNotMatch(html, /Salva pianificazione|Registra KO|Registra OK|name="next_action"|name="verified_at"/);
 });
