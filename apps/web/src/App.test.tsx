@@ -36,14 +36,18 @@ function dashboardProps(overrides: Partial<Parameters<typeof Dashboard>[0]> = {}
 
 test("dashboard renders backend KPI labels, DEMO warning and attention reasons", () => {
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps()));
+  assert.match(html, /Le mie attività di oggi/);
+  assert.match(html, /Priorità, verifiche e attività da presidiare nella coda L2/);
   assert.match(html, /Ticket aperti L2/);
   assert.match(html, /Azioni scadute/);
   assert.match(html, /SLA DEMO a rischio/);
   assert.match(html, /SLA DEMO superati/);
-  assert.match(html, /soglie SLA sono DEMO/);
+  assert.match(html, /Soglie SLA DEMO/);
   assert.match(html, /Richiede attenzione perché:/);
   assert.match(html, /Verifica L2 richiesta/);
   assert.match(html, /Priorità operativa interna/);
+  assert.match(html, />Raggruppata</);
+  assert.match(html, /aria-pressed="true"/);
 });
 
 test("dashboard groups every operational indicator and keeps backend values including zeroes", () => {
@@ -113,8 +117,8 @@ test("ticket detail clearly separates ServiceNow and L2 statuses and labels SLA 
     onSaveNextAction: noop,
     onVerification: noop,
   }));
-  assert.match(html, /ServiceNow status/);
-  assert.match(html, /L2 monitoring status/);
+  assert.match(html, /STATO SERVICENOW/);
+  assert.match(html, /STATO OPERATIVO L2/);
   assert.match(html, /Resolved/);
   assert.match(html, /In attesa verifica L2/);
   assert.match(html, /Monitoraggio/);
@@ -165,6 +169,7 @@ test("configuration page exposes L2 rules, explains scoring, and keeps DEMO SLAs
   assert.match(html, /\+20/);
   assert.match(html, />80</);
   assert.match(html, /SLA nell&#x27;MVP|SLA nell'MVP/);
+  assert.match(html, /SLA DEMO - NON CONTRATTUALE/);
   assert.match(html, /non sono modificabili da questa pagina/);
 });
 
@@ -193,8 +198,8 @@ test("ticket detail keeps operational inputs central and puts summaries in the r
   assert.match(html, /SLA DEMO consumato/);
   const mainColumn = html.split('<aside class="detail-aside">')[0];
   const rightColumn = html.split('<aside class="detail-aside">')[1];
-  assert.doesNotMatch(mainColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
-  assert.ok(rightColumn.indexOf("Cosa succede adesso?") < rightColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY"));
+  assert.ok(mainColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY") > mainColumn.indexOf("Verifica della soluzione"));
+  assert.doesNotMatch(rightColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
   assert.match(html, /50%/);
   assert.match(html, /140/);
   assert.match(html, /SLA DEMO/);
@@ -370,7 +375,7 @@ test("closed ticket detail is read-only and shows every verification in chronolo
   assert.match(html, /Chiusura dopo esito positivo/);
   const mainColumn = html.split('<aside class="detail-aside">')[0];
   const rightColumn = html.split('<aside class="detail-aside">')[1];
-  assert.doesNotMatch(mainColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
-  assert.ok(rightColumn.indexOf("Situazione L2 alla chiusura") < rightColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY"));
+  assert.ok(mainColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY") > mainColumn.indexOf("Verifiche registrate"));
+  assert.doesNotMatch(rightColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
   assert.doesNotMatch(html, /Salva pianificazione|Registra KO|Registra OK|name="next_action"|name="verified_at"/);
 });

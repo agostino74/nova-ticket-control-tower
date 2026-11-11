@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ALLOWED_TRANSITIONS,
   type ClosedTicketHistoryEntry,
@@ -388,57 +388,38 @@ export default function App() {
     }
   };
 
-  const pageTitle = page === "dashboard" ? "Control Tower"
-    : page === "tickets" ? "Ticket NOVA"
-      : page === "history" ? "Storico ticket chiusi"
-        : page === "configuration" ? "Configurazione Control Tower"
-        : selected?.number ?? "Ticket";
-  const breadcrumbTrail = page === "tickets"
-    ? ["NOVA", "Gestione Applicativa L2", "Control Tower", "Ticket NOVA"]
-    : page === "ticket" && detailReturnPage === "tickets"
-      ? ["NOVA", "Gestione Applicativa L2", "Control Tower", "Ticket NOVA", selected?.number ?? "Ticket"]
-      : ["NOVA", "Gestione Applicativa L2", pageTitle];
-
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">N</div>
-          <div><strong>NOVA</strong><span>OPERATIONS</span></div>
+      <header className="topbar">
+        <div className="topbar-brand">
+          <div className="brand-mark" aria-hidden="true">N</div>
+          <div className="topbar-brand-copy">
+            <strong>NOVA Ticket Control Tower</strong>
+            <span>Gestione Applicativa L2</span>
+          </div>
         </div>
-        <div className="side-label">WORKSPACE</div>
+        <img className="topbar-logo" src="/avvocatura-distrettuale-stato.png" alt="Avvocatura dello Stato" />
+        <div className="topbar-right">
+          <div className="operator-demo"><span>Operatore demo</span><strong>Agostino Di Meglio</strong></div>
+          <div className="avatar" aria-hidden="true">AD</div>
+        </div>
+      </header>
+
+      <aside className="sidebar">
         <nav className="side-nav" aria-label="Navigazione principale">
-          <button className={page === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setPage("dashboard")}>
+          <button className={page === "dashboard" || (page === "ticket" && detailReturnPage === "dashboard") ? "nav-item active" : "nav-item"} onClick={() => setPage("dashboard")} aria-current={page === "dashboard" || (page === "ticket" && detailReturnPage === "dashboard") ? "page" : undefined}>
             <span className="nav-icon">⌂</span> Control Tower
           </button>
-          <button className={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>
+          <button className={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "nav-item active" : "nav-item"} onClick={() => setPage("history")} aria-current={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "page" : undefined}>
             <span className="nav-icon">▤</span> Storico ticket
           </button>
-          <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")}>
+          <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")} aria-current={page === "configuration" ? "page" : undefined}>
             <span className="nav-icon">⚙</span> Configurazione
           </button>
         </nav>
-        <div className="sidebar-bottom">
-          <span className="connection-dot" /> Locale · Dati demo
-        </div>
       </aside>
 
       <main className="main-area">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            {breadcrumbTrail.map((part, index) => (
-              <Fragment key={part}>
-                {index > 0 && <span>/</span>}
-                {index === breadcrumbTrail.length - 1 ? <b>{part}</b> : part}
-              </Fragment>
-            ))}
-          </div>
-          <div className="topbar-right">
-            <span className="environment-pill"><span /> AMBIENTE LOCALE</span>
-            <div className="avatar">L2</div>
-          </div>
-        </header>
-
         <div className="page-content">
           {(error || notice) && (page !== "dashboard" || notice) && (
             <div className={error ? "message error-message" : "message success-message"} role="status">
@@ -664,7 +645,7 @@ export function ConfigurationPage({
           </form>
 
           <section className="content-card settings-card">
-            <div className="card-title"><div><span className="card-kicker">SOLO LETTURA</span><h2>SLA nell'MVP</h2></div><span className="demo-label">SLA DEMO</span></div>
+            <div className="card-title"><div><span className="card-kicker">SOLO LETTURA</span><h2>SLA nell'MVP</h2></div><span className="demo-label">SLA DEMO - NON CONTRATTUALE</span></div>
             <p className="settings-note">Gli SLA presenti nell'MVP sono esclusivamente dimostrativi e non sono modificabili da questa pagina. Gli SLA ufficiali dovranno essere valutati e, se possibile, acquisiti da ServiceNow.</p>
             {slaDemo && (
               <div className="sla-demo-readonly">
@@ -791,7 +772,7 @@ export function Dashboard({
         <div>
           <div className="eyebrow">PANORAMICA OPERATIVA · OPERATORE DEMO: {DEMO_OPERATOR}</div>
           <h1>Le mie attività di oggi</h1>
-          <p>Attività L2 ordinate per necessità di intervento. Le soglie SLA sono DEMO e non costituiscono una policy ufficiale.</p>
+          <p>Priorità, verifiche e attività da presidiare nella coda L2</p>
         </div>
         <div className="dashboard-actions">
           <button className="button button-secondary" onClick={onAllTickets}>Apri elenco ticket <span>→</span></button>
@@ -830,8 +811,8 @@ export function Dashboard({
       <div className="section-heading queue-heading">
         <div><h2>Coda operativa</h2><span className="section-subtitle">{lastUpdatedAt ? `Ultimo aggiornamento riuscito: ${formatDate(lastUpdatedAt)}` : "Dati non ancora aggiornati"}</span></div>
         <div className="view-switch" role="group" aria-label="Vista della coda">
-          <button className={view === "grouped" ? "selected" : ""} onClick={() => onView("grouped")}>Per priorità</button>
-          <button className={view === "all" ? "selected" : ""} onClick={() => onView("all")}>Tutta la coda</button>
+          <button className={view === "grouped" ? "selected" : ""} aria-pressed={view === "grouped"} onClick={() => onView("grouped")}>Raggruppata</button>
+          <button className={view === "all" ? "selected" : ""} aria-pressed={view === "all"} onClick={() => onView("all")}>Tutta la coda</button>
         </div>
       </div>
       <div className="operational-filters">
@@ -923,26 +904,38 @@ function OperationalTicketCard({
         <button className="ticket-open-link" onClick={() => onOpen(ticket.id)} aria-label={`Apri dettaglio ${ticket.number}`}>Apri dettaglio <span aria-hidden="true">→</span></button>
       </div>
       <div className="ticket-card-main">
-        <div className="ticket-card-identity"><strong>{ticket.number}</strong><h4>{ticket.title}</h4><span>{ticket.nova_module}</span></div>
-        <div className="ticket-card-states">
-          <span className="servicenow-status">ServiceNow: {ticket.servicenow_status}</span>
-          <span className={statusClass(ticket.l2_monitoring_status)}>L2: {STATUS_LABELS[ticket.l2_monitoring_status]}</span>
-          <span className={priorityClass(ticket.priority)}>{ticket.severity} · {ticket.priority}</span>
+        <section className="ticket-card-identity" aria-label="Identità ticket">
+          <strong>{ticket.number}</strong>
+          <h4>{ticket.title}</h4>
+          <span className="ticket-module">{ticket.nova_module}</span>
+          <div className="ticket-card-states">
+            <span className="servicenow-status">ServiceNow: {ticket.servicenow_status}</span>
+            <span className={statusClass(ticket.l2_monitoring_status)}>L2: {STATUS_LABELS[ticket.l2_monitoring_status]}</span>
+            <span className={priorityClass(ticket.priority)}>{ticket.severity} · {ticket.priority}</span>
+          </div>
+          <div className="ticket-card-context">
+            <span><b>Assegnatario L2</b>{ticket.l2_assignee}</span>
+            <span><b>Tempo nello stato</b>{formatElapsed(ticket.status_since)}</span>
+            <span><b>Ultima attività</b>{formatElapsed(ticket.last_activity_at)}</span>
+            <span><b>SLA DEMO</b>{ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}% consumato`}</span>
+          </div>
+        </section>
+        <section className="attention-reasons" aria-label="Motivi di attenzione">
+          <strong>Richiede attenzione perché:</strong>
+          {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
+        </section>
+        <section className="ticket-card-next-step" aria-label="Prossimo passo operativo">
+          <strong>Prossimo passo</strong>
+          <p>{ticket.next_action?.trim() || "Non pianificata"}</p>
+          <dl>
+            <div><dt>Responsabile</dt><dd>{ticket.next_action_owner || "Non assegnato"}</dd></div>
+            <div><dt>Prossimo controllo</dt><dd>{formatDate(ticket.next_check_at)}</dd></div>
+          </dl>
+        </section>
+        <div className="ticket-card-score">
+          <span>Priorità operativa interna</span>
+          <strong>{ticket.operational_attention_score}</strong>
         </div>
-      </div>
-      <div className="attention-reasons">
-        <strong>Richiede attenzione perché:</strong>
-        {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
-      </div>
-      <div className="ticket-operational-details">
-        <span><b>Assegnatario L2</b>{ticket.l2_assignee}</span>
-        <span><b>Prossima azione</b>{ticket.next_action?.trim() || "Non pianificata"}</span>
-        <span><b>Responsabile azione</b>{ticket.next_action_owner || "Non assegnato"}</span>
-        <span><b>Prossimo controllo</b>{formatDate(ticket.next_check_at)}</span>
-        <span><b>Tempo nello stato</b>{formatElapsed(ticket.status_since)}</span>
-        <span><b>Tempo dall'ultima attività</b>{formatElapsed(ticket.last_activity_at)}</span>
-        <span><b>SLA DEMO consumato</b>{ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}%`}</span>
-        <span><b>Priorità operativa interna</b>{ticket.operational_attention_score}</span>
       </div>
     </article>
   );
@@ -1271,8 +1264,9 @@ export function TicketDetailView({
           <section className="content-card">
             <div className="card-title"><div><span className="card-kicker">B · GESTIONE OPERATIVA L2</span><h2>Stato operativo</h2></div></div>
             <div className="state-comparison">
-              <div><span>ServiceNow status</span><strong className="servicenow-status">{ticket.servicenow_status}</strong></div>
-              <div><span>L2 monitoring status</span><strong className={statusClass(ticket.l2_monitoring_status)}>{STATUS_LABELS[ticket.l2_monitoring_status]}</strong></div>
+              <div><span>STATO SERVICENOW</span><strong className="servicenow-status">{ticket.servicenow_status}</strong></div>
+              <span className="state-flow-arrow" aria-hidden="true">→</span>
+              <div><span>STATO OPERATIVO L2</span><strong className={statusClass(ticket.l2_monitoring_status)}>{STATUS_LABELS[ticket.l2_monitoring_status]}</strong></div>
             </div>
             <p className="state-separation-note">Lo stato ServiceNow e lo stato operativo L2 sono informazioni distinte e non equivalenti.</p>
             <div className="info-grid">
@@ -1352,14 +1346,31 @@ export function TicketDetailView({
             )}
           </section>
 
+          <section className="content-card timeline-card">
+            <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
+            <div className="timeline" aria-label="Tracciabilità cronologica">
+              {ticket.events.map((event) => (
+                <div className="timeline-item" key={event.id}>
+                  <span className={event.event_type === "verification" ? "timeline-dot verify" : "timeline-dot"} />
+                  <div className="timeline-content">
+                    <div className="timeline-top"><strong>{eventLabel(event)}</strong><time>{formatDate(event.created_at)}</time></div>
+                    <p>{event.description}</p><small>{event.actor}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
         </div>
 
         <aside className="detail-aside">
           <section className="content-card monitoring-card" aria-labelledby="ticket-monitoring-title">
             <div className="card-title"><div><span className="card-kicker">D · {readOnly ? "MONITORAGGIO FINALE" : "CONTROL TOWER"}</span><h2 id="ticket-monitoring-title">{readOnly ? "Monitoraggio finale" : "Monitoraggio"}</h2></div><span className="demo-label">SLA DEMO</span></div>
-            <div className="monitoring-score">
-              <span>Priorità operativa interna</span>
-              <strong>{ticket.operational_attention_score}</strong>
+            <div className="monitoring-attentions">
+              <h3>Attenzioni</h3>
+              {ticket.attention_reasons.length
+                ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                : <p>Nessuna attenzione attiva.</p>}
             </div>
             <div className="monitoring-details">
               <Info
@@ -1379,11 +1390,9 @@ export function TicketDetailView({
                 value={readOnly ? formatDate(ticket.last_activity_at) : `${formatElapsed(ticket.last_activity_at)} fa`} />
               <Info label="Prossimo controllo" value={formatDate(ticket.next_check_at)} />
             </div>
-            <div className="monitoring-attentions">
-              <h3>Attenzioni</h3>
-              {ticket.attention_reasons.length
-                ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-                : <p>Nessuna attenzione attiva.</p>}
+            <div className="monitoring-score">
+              <span>Priorità operativa interna</span>
+              <strong>{ticket.operational_attention_score}</strong>
             </div>
           </section>
 
@@ -1394,21 +1403,6 @@ export function TicketDetailView({
               <div><dt>Chi</dt><dd>{ticket.next_action_owner?.trim() || "Non assegnato"}</dd></div>
               <div><dt>Quando ricontrollare</dt><dd>{ticket.next_check_at ? formatDate(ticket.next_check_at) : "Non pianificato"}</dd></div>
             </dl>
-          </section>
-
-          <section className="content-card timeline-card">
-            <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
-            <div className="timeline" aria-label="Tracciabilità cronologica">
-              {ticket.events.map((event) => (
-                <div className="timeline-item" key={event.id}>
-                  <span className={event.event_type === "verification" ? "timeline-dot verify" : "timeline-dot"} />
-                  <div className="timeline-content">
-                    <div className="timeline-top"><strong>{eventLabel(event)}</strong><time>{formatDate(event.created_at)}</time></div>
-                    <p>{event.description}</p><small>{event.actor}</small>
-                  </div>
-                </div>
-              ))}
-            </div>
           </section>
         </aside>
       </div>

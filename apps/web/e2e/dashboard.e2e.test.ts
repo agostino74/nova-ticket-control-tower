@@ -97,7 +97,25 @@ test("L2 operator completes the dashboard-to-close workflow in the browser", asy
   try {
     await page.goto(webBaseUrl, { waitUntil: "networkidle" });
     await page.getByRole("heading", { name: "Le mie attività di oggi" }).waitFor();
+    await page.getByText("NOVA Ticket Control Tower", { exact: true }).waitFor();
+    await page.getByText("Gestione Applicativa L2", { exact: true }).waitFor();
+    await page.getByText("Operatore demo", { exact: true }).waitFor();
+    const headerLogo = page.getByRole("img", { name: "Avvocatura dello Stato" });
+    assert.equal(await headerLogo.count(), 1);
+    assert.ok(await headerLogo.evaluate((image) => (image as HTMLImageElement).naturalWidth > 0));
+    assert.equal(await page.locator(".topbar .brand-mark").count(), 1);
+    assert.equal(await page.locator(".topbar-logo").count(), 1);
+    assert.equal(await page.locator(".sidebar .brand-mark").count(), 0);
+    assert.equal(await page.locator(".sidebar > *").count(), 1);
+    assert.equal(await page.locator(".side-nav .nav-item").count(), 3);
+    assert.equal(await page.locator(".topbar .demo-label").count(), 0);
+    assert.equal(await page.locator(".breadcrumbs").count(), 0);
     assert.ok(await page.locator(".metric-card").count() >= 10);
+    assert.equal(await page.getByRole("button", { name: "Raggruppata" }).getAttribute("aria-pressed"), "true");
+    const ticketGridColumns = await page.locator(".operational-ticket .ticket-card-main").first().evaluate((element) =>
+      getComputedStyle(element).gridTemplateColumns.split(/\s+/).length,
+    );
+    assert.equal(ticketGridColumns, 4);
     await page.getByLabel("Solo le mie attività").check();
     await page.getByRole("button", { name: "Tutta la coda" }).click();
 
@@ -148,6 +166,7 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   try {
     await page.goto(webBaseUrl, { waitUntil: "networkidle" });
+    const headerLogo = page.getByRole("img", { name: "Avvocatura dello Stato" });
     for (const viewport of [
       { width: 1920, height: 1080 },
       { width: 1366, height: 768 },
@@ -157,18 +176,75 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
       await page.getByRole("heading", { name: "Le mie attività di oggi" }).waitFor();
       assert.equal(await page.locator(".metric-category").count(), 4);
       assert.equal(await page.getByRole("heading", { name: "Attività L2" }).count(), 1);
+      const typeSizes = await page.evaluate(() => {
+        return {
+          base: Number.parseFloat(getComputedStyle(document.body).fontSize),
+          pageTitle: Number.parseFloat(getComputedStyle(document.querySelector(".page-heading h1")!).fontSize),
+          metricTitle: Number.parseFloat(getComputedStyle(document.querySelector(".metric-category-immediate .metric-top")!).fontSize),
+          metricValue: Number.parseFloat(getComputedStyle(document.querySelector(".metric-category-immediate .metric-value")!).fontSize),
+          control: Number.parseFloat(getComputedStyle(document.querySelector(".operational-filters select")!).fontSize),
+          ticketTitle: Number.parseFloat(getComputedStyle(document.querySelector(".operational-ticket .ticket-card-identity h4")!).fontSize),
+          attention: Number.parseFloat(getComputedStyle(document.querySelector(".operational-ticket .attention-reasons > strong")!).fontSize),
+          nextStep: Number.parseFloat(getComputedStyle(document.querySelector(".operational-ticket .ticket-card-next-step > p")!).fontSize),
+        };
+      });
+      assert.ok(typeSizes.base >= 16, `base font too small at ${viewport.width}px: ${JSON.stringify(typeSizes)}`);
+      assert.ok(typeSizes.pageTitle >= 25, `page title too small at ${viewport.width}px`);
+      assert.ok(typeSizes.metricTitle >= 13, `KPI label too small at ${viewport.width}px`);
+      assert.ok(typeSizes.metricValue >= 26, `KPI value too small at ${viewport.width}px`);
+      assert.ok(typeSizes.control >= 15, `filter control too small at ${viewport.width}px`);
+      assert.ok(typeSizes.ticketTitle >= 14, `ticket title too small at ${viewport.width}px`);
+      assert.ok(typeSizes.attention >= 14, `attention text too small at ${viewport.width}px`);
+      assert.ok(typeSizes.nextStep >= 14, `next step too small at ${viewport.width}px`);
       const metricColumns = await page.locator(".metric-category-immediate .metric-grid").evaluate((grid) =>
         getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length,
       );
       assert.equal(metricColumns, viewport.width > 1100 ? 5 : viewport.width > 800 ? 3 : 2);
       const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       assert.ok(documentWidth <= viewport.width, `unexpected dashboard overflow at ${viewport.width}px`);
+      assert.equal(
+        await page.locator(".topbar").evaluate((header) => header.getBoundingClientRect().width),
+        viewport.width,
+      );
+      const logoCenter = await headerLogo.evaluate((image) => {
+        const bounds = image.getBoundingClientRect();
+        return bounds.left + bounds.width / 2;
+      });
+      assert.ok(Math.abs(logoCenter - viewport.width / 2) <= 1, `header logo is not centered at ${viewport.width}px`);
     }
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const scrollLayout = await page.evaluate(() => {
+      const main = document.querySelector<HTMLElement>(".main-area")!;
+      const header = document.querySelector<HTMLElement>(".topbar")!;
+      const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+      const headerTop = header.getBoundingClientRect().top;
+      const sidebarTop = sidebar.getBoundingClientRect().top;
+      main.scrollTop = 120;
+      return {
+        canScrollMain: main.scrollHeight > main.clientHeight,
+        mainOverflowY: getComputedStyle(main).overflowY,
+        bodyOverflowY: getComputedStyle(document.body).overflowY,
+        mainScrollTop: main.scrollTop,
+        headerTop,
+        headerTopAfter: header.getBoundingClientRect().top,
+        sidebarTop,
+        sidebarTopAfter: sidebar.getBoundingClientRect().top,
+        headerHeight: header.getBoundingClientRect().height,
+        windowScrollY: window.scrollY,
+      };
+    });
+    assert.ok(scrollLayout.canScrollMain);
+    assert.equal(scrollLayout.mainOverflowY, "auto");
+    assert.equal(scrollLayout.bodyOverflowY, "hidden");
+    assert.equal(scrollLayout.mainScrollTop, 120);
+    assert.equal(scrollLayout.headerTop, scrollLayout.headerTopAfter);
+    assert.equal(scrollLayout.headerTop, 0);
+    assert.equal(scrollLayout.sidebarTop, scrollLayout.sidebarTopAfter);
+    assert.equal(scrollLayout.sidebarTop, scrollLayout.headerHeight);
+    assert.equal(scrollLayout.windowScrollY, 0);
+    await page.locator(".main-area").evaluate((main) => { main.scrollTop = 0; });
     await page.getByRole("button", { name: /Apri elenco ticket/ }).click();
-    assert.equal(
-      (await page.locator(".breadcrumbs").innerText()).replace(/\s*\/\s*/g, " / ").replace(/\s+/g, " ").trim(),
-      "NOVA / Gestione Applicativa L2 / Control Tower / Ticket NOVA",
-    );
+    assert.equal(await page.locator(".breadcrumbs").count(), 0);
     await page.getByRole("button", { name: "Control Tower" }).click();
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.getByRole("button", { name: "Tutta la coda" }).click();
@@ -204,6 +280,18 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
 
     await page.setViewportSize({ width: 1366, height: 600 });
     assert.equal(await page.locator(".detail-aside").evaluate((element) => getComputedStyle(element).position), "static");
+
+    await page.getByRole("button", { name: "Configurazione" }).click();
+    await page.getByRole("heading", { name: "Configurazione Control Tower" }).waitFor();
+    assert.equal(await page.locator(".nav-item").filter({ hasText: "Configurazione" }).getAttribute("aria-current"), "page");
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 1366, height: 768 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    }
   } finally {
     await page.close();
   }
@@ -237,6 +325,7 @@ test("closed history supports diagnosis, read-only detail, full timeline, and su
     assert.equal(await verificationEntries.count(), 4);
     assert.deepEqual(await verificationEntries.locator(".outcome").allTextContents(), ["KO", "KO", "KO", "OK"]);
     assert.equal(await page.locator(".timeline-item").count(), 15);
+    assert.equal(await page.locator(".detail-main .timeline-item").count(), 15);
     assert.equal(await page.getByRole("button", { name: "Registra KO" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Registra OK" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Salva pianificazione" }).count(), 0);
