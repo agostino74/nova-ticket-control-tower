@@ -1,7 +1,6 @@
 {
   "mode": "DEMO",
   "timezone": "Europe/Rome",
-  "inactiveAfterHours": 24,
   "slaRiskThresholdPercent": 80,
   "slaTargetHours": {
     "Critical": 4,
@@ -14,17 +13,5 @@
     "2 - High": "High",
     "3 - Moderate": "Medium",
     "4 - Low": "Low"
-  },
-  "attentionScoreWeights": {
-    "sla_breached": 80,
-    "sla_at_risk": 40,
-    "waiting_l2_verification": 35,
-    "verification_failed": 60,
-    "action_overdue": 40,
-    "inactive_ticket": 25,
-    "waiting_l3": 15,
-    "retest_due_today": 20,
-    "action_missing": 30,
-    "planning_incomplete": 20
   }
 }

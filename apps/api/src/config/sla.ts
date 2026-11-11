@@ -4,23 +4,9 @@ import { z } from "zod";
 
 const slaLevels = ["Critical", "High", "Medium", "Low"] as const;
 const priorityLevels = ["1 - Critical", "2 - High", "3 - Moderate", "4 - Low"] as const;
-const attentionWeightsSchema = z.object({
-  sla_breached: z.number().nonnegative(),
-  sla_at_risk: z.number().nonnegative(),
-  waiting_l2_verification: z.number().nonnegative(),
-  verification_failed: z.number().nonnegative(),
-  action_overdue: z.number().nonnegative(),
-  inactive_ticket: z.number().nonnegative(),
-  waiting_l3: z.number().nonnegative(),
-  retest_due_today: z.number().nonnegative(),
-  action_missing: z.number().nonnegative(),
-  planning_incomplete: z.number().nonnegative(),
-}).strict();
-
 const monitoringConfigSchema = z.object({
   mode: z.literal("DEMO"),
   timezone: z.string().min(1),
-  inactiveAfterHours: z.number().positive(),
   slaRiskThresholdPercent: z.number().positive().max(100),
   slaTargetHours: z.object({
     Critical: z.number().positive(),
@@ -34,11 +20,9 @@ const monitoringConfigSchema = z.object({
     "3 - Moderate": z.enum(slaLevels),
     "4 - Low": z.enum(slaLevels),
   }).strict(),
-  attentionScoreWeights: attentionWeightsSchema,
 }).strict();
 
 export type SlaLevel = (typeof slaLevels)[number];
-export type OperationalFlagName = keyof z.infer<typeof attentionWeightsSchema>;
 
 const configPath = path.resolve(__dirname, "../../config/monitoring.demo.json");
 export function loadMonitoringConfig(filename = configPath) {

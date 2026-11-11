@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Dashboard, TicketDetailView } from "./App";
+import { ConfigurationPage, Dashboard, TicketDetailView } from "./App";
 import { emptyOperationalFilters } from "./operationalQueue";
 import { demoOperationalSummary, makeMonitoredTicket } from "./operationalQueue.fixtures";
 
@@ -89,6 +89,50 @@ test("ticket detail clearly separates ServiceNow and L2 statuses and labels SLA 
   assert.match(html, /SLA DEMO e monitoraggio/i);
   assert.match(html, /Verifica L2 richiesta/);
   assert.match(html, /Priorità operativa interna/);
+});
+
+test("configuration page exposes L2 rules, explains scoring, and keeps DEMO SLAs read-only", () => {
+  const configuration = {
+    thresholds: {
+      inactiveAfterHours: 24,
+      waitingL3AfterHours: 24,
+      waitingL2VerificationAfterHours: 8,
+      nextCheckReminderHours: 2,
+      retestOverdueGraceHours: 0,
+    },
+    attentionScoreWeights: demoOperationalSummary.configuration.attention_score_weights,
+    updatedAt: "2026-11-11T12:00:00.000Z",
+  };
+  const html = renderToStaticMarkup(createElement(ConfigurationPage, {
+    configuration,
+    savedConfiguration: configuration,
+    history: [],
+    slaDemo: {
+      mode: "DEMO",
+      timezone: "Europe/Rome",
+      riskThresholdPercent: 80,
+      targetHours: { Critical: 4, High: 8, Medium: 24, Low: 72 },
+    },
+    loading: false,
+    saving: false,
+    onChange: noop,
+    onSubmit: noop,
+    onReset: noop,
+  }));
+  assert.match(html, /Ticket senza attività da X ore/);
+  assert.match(html, /Ticket in attesa L3 da X ore/);
+  assert.match(html, /Anticipo promemoria prossimo controllo/);
+  assert.match(html, /non rappresentano SLA contrattuali/);
+  assert.match(html, /Priorità operativa interna/);
+  assert.match(html, /Non modifica la priorità o la severity ufficiale/);
+  assert.match(html, /SLA a rischio/);
+  assert.match(html, /Azione scaduta/);
+  assert.match(html, /Attesa L3/);
+  assert.match(html, /\+30/);
+  assert.match(html, /\+20/);
+  assert.match(html, />80</);
+  assert.match(html, /SLA nell&#x27;MVP|SLA nell'MVP/);
+  assert.match(html, /non sono modificabili da questa pagina/);
 });
 
 test("ticket detail explains how to use the next step and solution verification sections", () => {

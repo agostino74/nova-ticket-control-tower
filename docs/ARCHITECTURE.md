@@ -14,12 +14,14 @@ SQLite (better-sqlite3)
 
 - **Frontend — `apps/web`:** interfaccia React e TypeScript, dashboard L2, filtri, dettaglio ticket e client REST. Vite serve il frontend in sviluppo e inoltra `/api` al backend.
 - **Backend — `apps/api`:** Express espone API REST, valida input, applica transizioni e regole del workflow, calcola metriche di monitoraggio e presenta messaggi d'errore HTTP.
-- **Database — SQLite:** `better-sqlite3` persiste ticket, timeline, verifiche e migrazioni locali. Il database predefinito è `data/nova.db`, sovrascrivibile con `NOVA_DB_PATH`. Le operazioni che aggiornano ticket e aggiungono gli eventi correlati sono transazionali; gli eventi timeline sono protetti come append-only.
+- **Database — SQLite:** `better-sqlite3` persiste ticket, timeline, verifiche, configurazione operativa e migrazioni locali. Il database predefinito è `data/nova.db`, sovrascrivibile con `NOVA_DB_PATH`. Le operazioni che aggiornano ticket e aggiungono gli eventi correlati sono transazionali; gli eventi timeline e di configurazione sono protetti come append-only.
 - **Shared — `packages/shared`:** tipi TypeScript, stati e transizioni condivisi fra frontend e backend.
 
 ## Dati e separazione di responsabilità
 
-Lo stato ServiceNow (`servicenow_status`) e lo stato operativo L2 (`l2_monitoring_status`) sono campi distinti. Nell'MVP i dati ServiceNow sono sintetici/locali e gli stati possono essere rappresentati dai fixture demo; non esiste sincronizzazione con un'istanza ServiceNow. SLA, monitoring flags, punteggio di attenzione e motivazioni sono calcolati dal backend, usando la configurazione `apps/api/config/monitoring.demo.json`.
+Lo stato ServiceNow (`servicenow_status`) e lo stato operativo L2 (`l2_monitoring_status`) sono campi distinti. Nell'MVP i dati ServiceNow sono sintetici/locali e gli stati possono essere rappresentati dai fixture demo; non esiste sincronizzazione con un'istanza ServiceNow.
+
+Gli SLA in `apps/api/config/monitoring.demo.json` sono esclusivamente DEMO e read-only nell'interfaccia. Le soglie e i pesi di attenzione sono invece regole operative interne L2, inizializzate da `apps/api/config/operational.demo.json` e poi persistite in SQLite (`application_configuration`); ogni modifica salva i valori precedenti e nuovi in `configuration_events`. La priorità interna è la somma deterministica dei pesi dei flag attivi e non modifica priorità o severity ServiceNow. I limiti validati e mostrati all'operatore sono 0–720 ore per le soglie di attesa/inattività/retest, 0–168 ore per l'anticipo promemoria e 0–1000 punti per ciascun peso.
 
 La chiusura L2 è vincolata al workflow e richiede una verifica documentata con esito OK. Le scritture correlate a timeline, attività, verifiche e transizioni avvengono nell'API, non nel browser.
 

@@ -6,12 +6,15 @@ import {
   TICKET_STATUSES,
   type MonitoredTicket,
   type MonitoringFlag,
+  type OperationalConfiguration,
+  type OperationalConfigurationEvent,
   type OperationalSummary,
   type NextActionStatus,
   type Ticket,
   type TicketEvent,
   type TicketStatus,
   type Verification,
+  type SlaLevel,
 } from "@nova/shared";
 import { api } from "./api";
 import {
@@ -27,8 +30,19 @@ import {
 import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
 
 type TicketDetail = MonitoredTicket & { events: TicketEvent[]; verifications: Verification[] };
-type Page = "dashboard" | "tickets" | "ticket";
+type Page = "dashboard" | "tickets" | "ticket" | "configuration";
 type DashboardView = "grouped" | "all";
+
+interface ConfigurationResponse {
+  configuration: OperationalConfiguration;
+  history: OperationalConfigurationEvent[];
+  slaDemo: {
+    mode: "DEMO";
+    timezone: string;
+    riskThresholdPercent: number;
+    targetHours: Record<SlaLevel, number>;
+  };
+}
 
 const priorityOptions = ["1 - Critical", "2 - High", "3 - Moderate", "4 - Low"];
 const monitoringFlagLabels: Record<MonitoringFlag, string> = {
@@ -42,6 +56,22 @@ const monitoringFlagLabels: Record<MonitoringFlag, string> = {
   inactive_ticket: "Ticket inattivo",
   sla_at_risk: "SLA DEMO a rischio",
   sla_breached: "SLA DEMO superato",
+  retest_overdue: "Retest pianificato scaduto",
+  next_check_reminder: "Promemoria prossimo controllo",
+};
+const weightLabels: Record<MonitoringFlag, string> = {
+  sla_breached: "SLA superato (DEMO)",
+  sla_at_risk: "SLA a rischio (DEMO)",
+  verification_failed: "Verifica KO",
+  action_overdue: "Azione scaduta",
+  waiting_l2_verification: "Attesa verifica L2",
+  inactive_ticket: "Ticket inattivo",
+  waiting_l3: "Attesa L3",
+  retest_due_today: "Retest previsto",
+  retest_overdue: "Retest scaduto",
+  next_check_reminder: "Promemoria prossimo controllo",
+  action_missing: "Prossima azione mancante",
+  planning_incomplete: "Pianificazione mancante/incompleta",
 };
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
@@ -118,6 +148,12 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [configuration, setConfiguration] = useState<OperationalConfiguration | null>(null);
+  const [configurationDraft, setConfigurationDraft] = useState<OperationalConfiguration | null>(null);
+  const [configurationHistory, setConfigurationHistory] = useState<OperationalConfigurationEvent[]>([]);
+  const [slaDemo, setSlaDemo] = useState<ConfigurationResponse["slaDemo"] | null>(null);
+  const [configurationLoading, setConfigurationLoading] = useState(false);
+  const [configurationSaving, setConfigurationSaving] = useState(false);
 
   const loadOperationalData = useCallback(async () => {
     setLoading(true);
@@ -163,6 +199,72 @@ export default function App() {
   useEffect(() => {
     if (page === "tickets") void loadTickets();
   }, [loadTickets, page]);
+
+  useEffect(() => {
+    if (page !== "configuration") return;
+    let active = true;
+    setConfigurationLoading(true);
+    setError("");
+    void api<ConfigurationResponse>("/configuration/operational")
+      .then((data) => {
+        if (!active) return;
+        setConfiguration(data.configuration);
+        setConfigurationDraft(data.configuration);
+        setConfigurationHistory(data.history);
+        setSlaDemo(data.slaDemo);
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(`Impossibile caricare la configurazione. ${getErrorMessage(loadError)}`);
+      })
+      .finally(() => {
+        if (active) setConfigurationLoading(false);
+      });
+    return () => { active = false; };
+  }, [page]);
+
+  const saveConfiguration = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!configurationDraft) return;
+    setConfigurationSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const { updatedAt: _updatedAt, ...values } = configurationDraft;
+      const result = await api<ConfigurationResponse>("/configuration/operational", {
+        method: "PUT",
+        body: JSON.stringify(values),
+      });
+      setConfiguration(result.configuration);
+      setConfigurationDraft(result.configuration);
+      setConfigurationHistory(result.history);
+      setSlaDemo(result.slaDemo);
+      setNotice("Configurazione operativa salvata.");
+      await loadOperationalData();
+    } catch (saveError) {
+      setError(getErrorMessage(saveError));
+    } finally {
+      setConfigurationSaving(false);
+    }
+  };
+
+  const resetConfiguration = async () => {
+    setConfigurationSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<ConfigurationResponse>("/configuration/operational/reset", { method: "POST" });
+      setConfiguration(result.configuration);
+      setConfigurationDraft(result.configuration);
+      setConfigurationHistory(result.history);
+      setSlaDemo(result.slaDemo);
+      setNotice("Valori predefiniti ripristinati.");
+      await loadOperationalData();
+    } catch (resetError) {
+      setError(getErrorMessage(resetError));
+    } finally {
+      setConfigurationSaving(false);
+    }
+  };
 
   const loadData = async () => {
     await Promise.all([loadOperationalData(), loadTickets()]);
@@ -271,7 +373,10 @@ export default function App() {
     }
   };
 
-  const pageTitle = page === "dashboard" ? "Control Tower" : page === "tickets" ? "Ticket NOVA" : selected?.number ?? "Ticket";
+  const pageTitle = page === "dashboard" ? "Control Tower"
+    : page === "tickets" ? "Ticket NOVA"
+      : page === "configuration" ? "Configurazione Control Tower"
+        : selected?.number ?? "Ticket";
 
   return (
     <div className="app-shell">
@@ -288,6 +393,9 @@ export default function App() {
           <button className={page === "tickets" || page === "ticket" ? "nav-item active" : "nav-item"} onClick={() => setPage("tickets")}>
             <span className="nav-icon">▤</span> Ticket
             <span className="nav-count">{summary?.open_l2 ?? "—"}</span>
+          </button>
+          <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")}>
+            <span className="nav-icon">⚙</span> Configurazione
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -380,8 +488,176 @@ export default function App() {
             />
           )}
           {page === "ticket" && !selected && <div className="empty-state">Seleziona un ticket per visualizzarne il dettaglio.</div>}
+          {page === "configuration" && (
+            <ConfigurationPage
+              configuration={configurationDraft}
+              savedConfiguration={configuration}
+              history={configurationHistory}
+              slaDemo={slaDemo}
+              loading={configurationLoading}
+              saving={configurationSaving}
+              onChange={(update) => setConfigurationDraft((current) => current ? update(current) : current)}
+              onSubmit={saveConfiguration}
+              onReset={() => void resetConfiguration()}
+            />
+          )}
         </div>
       </main>
+    </div>
+  );
+}
+
+export function ConfigurationPage({
+  configuration, savedConfiguration, history, slaDemo, loading, saving, onChange, onSubmit, onReset,
+}: {
+  configuration: OperationalConfiguration | null;
+  savedConfiguration: OperationalConfiguration | null;
+  history: OperationalConfigurationEvent[];
+  slaDemo: ConfigurationResponse["slaDemo"] | null;
+  loading: boolean;
+  saving: boolean;
+  onChange: (update: (current: OperationalConfiguration) => OperationalConfiguration) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onReset: () => void;
+}) {
+  const thresholdFields: Array<{
+    key: keyof OperationalConfiguration["thresholds"];
+    label: string;
+    description: string;
+    max: number;
+  }> = [
+    { key: "inactiveAfterHours", label: "Ticket senza attività da X ore", description: "Avviso basato sull'ultima attività registrata.", max: 720 },
+    { key: "waitingL3AfterHours", label: "Ticket in attesa L3 da X ore", description: "Conta il tempo nello stato operativo di attesa L3.", max: 720 },
+    { key: "waitingL2VerificationAfterHours", label: "Ticket in attesa verifica L2 da X ore", description: "Conta il tempo nello stato di verifica L2.", max: 720 },
+    { key: "nextCheckReminderHours", label: "Anticipo promemoria prossimo controllo", description: "Avvisa quando il prossimo controllo è entro questa finestra.", max: 168 },
+    { key: "retestOverdueGraceHours", label: "Retest pianificato scaduto", description: "Ore di tolleranza dopo l'orario pianificato prima dell'avviso.", max: 720 },
+  ];
+
+  return (
+    <div className="configuration-page">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">REGOLE INTERNE · CONTROL TOWER</div>
+          <h1>Configurazione Control Tower</h1>
+          <p>Parametri modificabili per il monitoraggio operativo L2.</p>
+        </div>
+        <span className="demo-label">CONFIGURAZIONE PERSISTENTE</span>
+      </div>
+
+      {loading && <div className="queue-state">Caricamento configurazione…</div>}
+      {!loading && !configuration && <div className="queue-state">Configurazione non disponibile.</div>}
+      {!loading && configuration && (
+        <>
+          <form className="settings-form" onSubmit={onSubmit}>
+            <section className="content-card settings-card">
+              <div className="card-title"><div><span className="card-kicker">CONTROLLO OPERATIVO · L2</span><h2>Soglie operative L2</h2></div></div>
+              <p className="settings-note">Queste soglie sono regole operative interne della Control Tower e non rappresentano SLA contrattuali.</p>
+              <div className="settings-grid">
+                {thresholdFields.map(({ key, label, description, max }) => (
+                  <label className="settings-field" key={key}>
+                    <span>{label}</span>
+                    <div className="settings-input-wrap">
+                      <input
+                        type="number"
+                        required
+                        min="0"
+                        max={max}
+                        step="0.5"
+                        value={Number.isFinite(configuration.thresholds[key]) ? configuration.thresholds[key] : ""}
+                        onChange={(event) => {
+                          const value = event.target.value === "" ? Number.NaN : Number(event.target.value);
+                          onChange((current) => ({
+                            ...current,
+                            thresholds: { ...current.thresholds, [key]: value },
+                          }));
+                        }}
+                      />
+                      <span>ore</span>
+                    </div>
+                    <small>{description} Limite: 0–{max} ore.</small>
+                  </label>
+                ))}
+              </div>
+            </section>
+
+            <section className="content-card settings-card">
+              <div className="card-title"><div><span className="card-kicker">ORDINAMENTO CODA · L2</span><h2>Priorità operativa interna</h2></div></div>
+              <p className="settings-note">La priorità operativa interna viene utilizzata esclusivamente per ordinare la coda L2. Non modifica la priorità o la severity ufficiale del ticket ServiceNow.</p>
+              <div className="settings-grid weight-grid">
+                {MONITORING_FLAGS.map((flag) => (
+                  <label className="settings-field" key={flag}>
+                    <span>{weightLabels[flag]}</span>
+                    <div className="settings-input-wrap">
+                      <input
+                        type="number"
+                        required
+                        min="0"
+                        max="1000"
+                        step="1"
+                        value={Number.isFinite(configuration.attentionScoreWeights[flag]) ? configuration.attentionScoreWeights[flag] : ""}
+                        onChange={(event) => {
+                          const value = event.target.value === "" ? Number.NaN : Number(event.target.value);
+                          onChange((current) => ({
+                            ...current,
+                            attentionScoreWeights: { ...current.attentionScoreWeights, [flag]: value },
+                          }));
+                        }}
+                      />
+                      <span>punti</span>
+                    </div>
+                    <small>Limite: 0–1000 punti.</small>
+                  </label>
+                ))}
+              </div>
+              <div className="score-example" aria-label="Esempio informativo di calcolo">
+                <strong>Esempio informativo — Ticket esempio</strong>
+                <div><span>SLA a rischio</span><b>+30</b></div>
+                <div><span>Azione scaduta</span><b>+30</b></div>
+                <div><span>Attesa L3</span><b>+20</b></div>
+                <div className="score-total"><span>Priorità operativa interna</span><b>80</b></div>
+                <small>Solo a scopo informativo: lo score effettivo è la somma deterministica dei pesi configurati per i flag attivi.</small>
+              </div>
+            </section>
+
+            <div className="settings-actions">
+              <span>Ultimo aggiornamento: {formatDate(savedConfiguration?.updatedAt)}</span>
+              <button className="button button-secondary" type="button" onClick={onReset} disabled={saving}>Ripristina valori predefiniti</button>
+              <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Salvataggio…" : "Salva configurazione"}</button>
+            </div>
+          </form>
+
+          <section className="content-card settings-card">
+            <div className="card-title"><div><span className="card-kicker">SOLO LETTURA</span><h2>SLA nell'MVP</h2></div><span className="demo-label">SLA DEMO</span></div>
+            <p className="settings-note">Gli SLA presenti nell'MVP sono esclusivamente dimostrativi e non sono modificabili da questa pagina. Gli SLA ufficiali dovranno essere valutati e, se possibile, acquisiti da ServiceNow.</p>
+            {slaDemo && (
+              <div className="sla-demo-readonly">
+                {(Object.entries(slaDemo.targetHours) as Array<[SlaLevel, number]>).map(([level, hours]) => (
+                  <div key={level}><span>{level}</span><b>{hours} ore</b></div>
+                ))}
+                <div><span>Soglia rischio DEMO</span><b>{slaDemo.riskThresholdPercent}%</b></div>
+                <div><span>Fuso orario demo</span><b>{slaDemo.timezone}</b></div>
+              </div>
+            )}
+          </section>
+
+          <section className="content-card settings-card">
+            <div className="card-title"><div><span className="card-kicker">AUDIT · CONFIGURAZIONE</span><h2>Modifiche recenti</h2></div><span className="small-id">{history.length} eventi</span></div>
+            {history.length === 0 ? <p className="settings-note">Nessuna modifica registrata.</p> : (
+              <div className="configuration-history">
+                {history.map((event) => (
+                  <details key={event.id}>
+                    <summary>{formatDate(event.createdAt)} · {event.actor}</summary>
+                    <div className="history-values">
+                      <div><b>Valori precedenti</b><pre>{JSON.stringify(event.previousConfiguration, null, 2)}</pre></div>
+                      <div><b>Nuovi valori</b><pre>{JSON.stringify(event.newConfiguration, null, 2)}</pre></div>
+                    </div>
+                  </details>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -419,6 +695,8 @@ export function Dashboard({
     { label: "In attesa L3", value: summary?.waiting_l3, style: "violet", hint: "Risposta o rilascio" },
     { label: "In attesa verifica L2", value: summary?.waiting_l2_verification, style: "blue", hint: "Soluzione da validare" },
     { label: "Retest oggi", value: summary?.retest_due_today, style: "blue", hint: "Pianificati per oggi" },
+    { label: "Retest scaduti", value: summary?.retest_overdue, style: "red", hint: "Promemoria operativo L2" },
+    { label: "Promemoria controllo", value: summary?.next_check_reminder, style: "teal", hint: `Anticipo: ${summary?.configuration.next_check_reminder_hours ?? "—"}h` },
     { label: "Verifiche KO", value: summary?.verification_failed, style: "red", hint: "Da rilavorare" },
     { label: "Ticket inattivi", value: summary?.inactive_ticket, style: "violet", hint: `Soglia: ${summary?.configuration.inactive_after_hours ?? "—"}h` },
     { label: "SLA DEMO a rischio", value: summary?.sla_demo_at_risk, style: "orange", hint: "Soglie dimostrative" },
@@ -438,8 +716,8 @@ export function Dashboard({
   );
   const groups = useMemo(() => groupOperationalTickets(visibleTickets), [visibleTickets]);
   const sections: Array<{ key: QueueSection; title: string; description: string }> = [
-    { key: "urgent", title: "URGENTI", description: "SLA superati o a rischio, verifiche KO e azioni scadute" },
-    { key: "verify", title: "DA VERIFICARE", description: "Verifiche L2 in attesa e retest previsti oggi" },
+    { key: "urgent", title: "URGENTI", description: "SLA DEMO, verifiche KO, azioni e retest scaduti" },
+    { key: "verify", title: "DA VERIFICARE", description: "Verifiche L2, retest e prossimi controlli" },
     { key: "monitor", title: "DA MONITORARE", description: "Attese L3 e ticket inattivi" },
     { key: "plan", title: "DA PIANIFICARE", description: "Prossima azione mancante o pianificazione incompleta" },
     { key: "regular", title: "REGOLARI", description: "Nessun flag di attenzione attivo" },

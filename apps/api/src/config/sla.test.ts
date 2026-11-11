@@ -22,7 +22,6 @@ test("invalid DEMO SLA configuration is rejected by schema validation", () => {
   fs.writeFileSync(invalidFile, JSON.stringify({
     mode: "DEMO",
     timezone: "Europe/Rome",
-    inactiveAfterHours: 24,
     slaRiskThresholdPercent: 80,
     slaTargetHours: { Critical: 0, High: 8, Medium: 24, Low: 72 },
     priorityToSlaLevel: {
@@ -31,7 +30,6 @@ test("invalid DEMO SLA configuration is rejected by schema validation", () => {
       "3 - Moderate": "Medium",
       "4 - Low": "Low",
     },
-    attentionScoreWeights: {},
   }));
   assert.throws(() => loadMonitoringConfig(invalidFile), ZodError);
 });

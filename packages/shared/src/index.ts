@@ -24,6 +24,8 @@ export const MONITORING_FLAGS = [
   "waiting_l3",
   "waiting_l2_verification",
   "retest_due_today",
+  "retest_overdue",
+  "next_check_reminder",
   "verification_failed",
   "inactive_ticket",
   "sla_at_risk",
@@ -125,6 +127,10 @@ export interface OperationalSummary {
   configuration: {
     timezone: string;
     inactive_after_hours: number;
+    waiting_l3_after_hours: number;
+    waiting_l2_verification_after_hours: number;
+    next_check_reminder_hours: number;
+    retest_overdue_grace_hours: number;
     sla_risk_threshold_percent: number;
     sla_target_hours: Record<SlaLevel, number>;
     attention_score_weights: Record<MonitoringFlag, number>;
@@ -136,10 +142,32 @@ export interface OperationalSummary {
   waiting_l3: number;
   waiting_l2_verification: number;
   retest_due_today: number;
+  retest_overdue: number;
+  next_check_reminder: number;
   verification_failed: number;
   inactive_ticket: number;
   sla_demo_at_risk: number;
   sla_demo_breached: number;
+}
+
+export interface OperationalConfiguration {
+  thresholds: {
+    inactiveAfterHours: number;
+    waitingL3AfterHours: number;
+    waitingL2VerificationAfterHours: number;
+    nextCheckReminderHours: number;
+    retestOverdueGraceHours: number;
+  };
+  attentionScoreWeights: Record<MonitoringFlag, number>;
+  updatedAt: string | null;
+}
+
+export interface OperationalConfigurationEvent {
+  id: number;
+  previousConfiguration: Omit<OperationalConfiguration, "updatedAt">;
+  newConfiguration: Omit<OperationalConfiguration, "updatedAt">;
+  actor: string;
+  createdAt: string;
 }
 
 export interface Verification {

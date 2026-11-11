@@ -1,6 +1,14 @@
 import type Database from "better-sqlite3";
-import type { MonitoredTicket, Ticket, TicketEvent, Verification, VerificationOutcome } from "@nova/shared";
+import type {
+  MonitoredTicket,
+  OperationalConfiguration,
+  Ticket,
+  TicketEvent,
+  Verification,
+  VerificationOutcome,
+} from "@nova/shared";
 import { monitorTicket } from "./monitoring";
+import { getOperationalConfiguration } from "../config/operational";
 
 export interface TicketFilters {
   serviceNowStatus?: string;
@@ -9,7 +17,12 @@ export interface TicketFilters {
   priority?: string;
 }
 
-export function listTickets(db: Database.Database, filters: TicketFilters, now = Date.now()): MonitoredTicket[] {
+export function listTickets(
+  db: Database.Database,
+  filters: TicketFilters,
+  now = Date.now(),
+  config: OperationalConfiguration = getOperationalConfiguration(db),
+): MonitoredTicket[] {
   const clauses: string[] = [];
   const params: Record<string, string> = {};
   if (filters.serviceNowStatus) {
@@ -37,10 +50,11 @@ export function listTickets(db: Database.Database, filters: TicketFilters, now =
     ORDER BY status_since ASC, opened_at DESC
   `).all(params) as Array<Ticket & { latest_verification_outcome: VerificationOutcome | null }>;
   return rows.map(({ latest_verification_outcome, ...ticket }) =>
-    monitorTicket(ticket, now, latest_verification_outcome));
+    monitorTicket(ticket, now, latest_verification_outcome, config));
 }
 
 export function getTicket(db: Database.Database, id: number) {
+  const config = getOperationalConfiguration(db);
   const ticket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as Ticket | undefined;
   if (!ticket) return null;
   const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at ASC, id ASC").all(id) as TicketEvent[];
@@ -52,5 +66,5 @@ export function getTicket(db: Database.Database, id: number) {
     const row = verification as Omit<Verification, "user_confirmed"> & { user_confirmed: number };
     return { ...row, user_confirmed: Boolean(row.user_confirmed) };
   }) as Verification[];
-  return { ...monitorTicket(ticket, Date.now(), verifications[0]?.outcome ?? null), events, verifications };
+  return { ...monitorTicket(ticket, Date.now(), verifications[0]?.outcome ?? null, config), events, verifications };
 }

@@ -3,10 +3,14 @@ import type {
   MonitoringFlags,
   MonitoredTicket,
   NextActionStatus,
+  OperationalConfiguration,
   Ticket,
   VerificationOutcome,
 } from "@nova/shared";
 import { MONITORING_CONFIG, evaluateSla } from "../config/sla";
+import { getDefaultOperationalConfiguration } from "../config/operational";
+
+type OperationalConfigValues = Omit<OperationalConfiguration, "updatedAt">;
 
 const localDateFormatter = new Intl.DateTimeFormat("en-CA", {
   timeZone: MONITORING_CONFIG.timezone,
@@ -24,6 +28,8 @@ const attentionReasons: Array<{ flag: MonitoringFlag; reason: string }> = [
   { flag: "inactive_ticket", reason: "Ticket inattivo" },
   { flag: "waiting_l3", reason: "Attesa risposta L3" },
   { flag: "retest_due_today", reason: "Retest previsto oggi" },
+  { flag: "retest_overdue", reason: "Retest pianificato scaduto" },
+  { flag: "next_check_reminder", reason: "Promemoria prossimo controllo" },
   { flag: "action_missing", reason: "Prossima azione mancante" },
   { flag: "planning_incomplete", reason: "Pianificazione incompleta" },
 ];
@@ -55,11 +61,22 @@ export function monitorTicket(
   ticket: Ticket,
   now = Date.now(),
   lastVerificationOutcome: VerificationOutcome | null = null,
+  config: OperationalConfigValues = getDefaultOperationalConfiguration(),
 ): MonitoredTicket {
   const nextActionStatus = classifyNextAction(ticket, now);
   const sla = evaluateSla(ticket, now);
   const lastActivityAt = Date.parse(ticket.last_activity_at);
-  const inactiveAfterMs = MONITORING_CONFIG.inactiveAfterHours * 60 * 60 * 1000;
+  const inactiveAfterMs = config.thresholds.inactiveAfterHours * 60 * 60 * 1000;
+  const statusSince = Date.parse(ticket.status_since);
+  const waitingHours = Number.isFinite(statusSince) ? Math.max(0, (now - statusSince) / 3_600_000) : 0;
+  const nextCheckAt = ticket.next_check_at ? Date.parse(ticket.next_check_at) : Number.NaN;
+  const retestOverdue = ticket.l2_monitoring_status === "retest_planned"
+    && Number.isFinite(nextCheckAt)
+    && now >= nextCheckAt + config.thresholds.retestOverdueGraceHours * 3_600_000;
+  const reminderDue = ticket.l2_monitoring_status !== "closed"
+    && Number.isFinite(nextCheckAt)
+    && nextCheckAt > now
+    && nextCheckAt - now <= config.thresholds.nextCheckReminderHours * 3_600_000;
   const dueToday = ticket.l2_monitoring_status === "retest_planned"
     && Boolean(ticket.next_check_at)
     && dateKeyInTimezone(ticket.next_check_at!) === todayInTimezone(now);
@@ -67,9 +84,13 @@ export function monitorTicket(
     action_overdue: nextActionStatus === "overdue",
     action_missing: nextActionStatus === "missing",
     planning_incomplete: nextActionStatus === "incomplete",
-    waiting_l3: ticket.l2_monitoring_status === "escalated_l3" || ticket.l2_monitoring_status === "awaiting_release",
-    waiting_l2_verification: ticket.l2_monitoring_status === "awaiting_l2_verification",
+    waiting_l3: (ticket.l2_monitoring_status === "escalated_l3" || ticket.l2_monitoring_status === "awaiting_release")
+      && waitingHours >= config.thresholds.waitingL3AfterHours,
+    waiting_l2_verification: ticket.l2_monitoring_status === "awaiting_l2_verification"
+      && waitingHours >= config.thresholds.waitingL2VerificationAfterHours,
     retest_due_today: dueToday,
+    retest_overdue: retestOverdue,
+    next_check_reminder: reminderDue,
     verification_failed: ticket.l2_monitoring_status === "verification_ko" || lastVerificationOutcome === "KO",
     inactive_ticket: ticket.l2_monitoring_status !== "closed"
       && Number.isFinite(lastActivityAt)
@@ -78,7 +99,7 @@ export function monitorTicket(
     sla_breached: sla.breached,
   };
   const operationalAttentionScore = attentionReasons.reduce((score, item) =>
-    score + (flags[item.flag] ? MONITORING_CONFIG.attentionScoreWeights[item.flag] : 0), 0);
+    score + (flags[item.flag] ? config.attentionScoreWeights[item.flag] : 0), 0);
 
   return {
     ...ticket,
@@ -90,7 +111,11 @@ export function monitorTicket(
   };
 }
 
-export function buildOperationalSummary(tickets: MonitoredTicket[], now = Date.now()) {
+export function buildOperationalSummary(
+  tickets: MonitoredTicket[],
+  now = Date.now(),
+  config: OperationalConfigValues = getDefaultOperationalConfiguration(),
+) {
   const openTickets = tickets.filter((ticket) => ticket.l2_monitoring_status !== "closed");
   const count = (flag: MonitoringFlag) => openTickets.filter((ticket) => ticket.monitoring_flags[flag]).length;
   return {
@@ -98,10 +123,14 @@ export function buildOperationalSummary(tickets: MonitoredTicket[], now = Date.n
     monitoring_mode: MONITORING_CONFIG.mode,
     configuration: {
       timezone: MONITORING_CONFIG.timezone,
-      inactive_after_hours: MONITORING_CONFIG.inactiveAfterHours,
+      inactive_after_hours: config.thresholds.inactiveAfterHours,
+      waiting_l3_after_hours: config.thresholds.waitingL3AfterHours,
+      waiting_l2_verification_after_hours: config.thresholds.waitingL2VerificationAfterHours,
+      next_check_reminder_hours: config.thresholds.nextCheckReminderHours,
+      retest_overdue_grace_hours: config.thresholds.retestOverdueGraceHours,
       sla_risk_threshold_percent: MONITORING_CONFIG.slaRiskThresholdPercent,
       sla_target_hours: MONITORING_CONFIG.slaTargetHours,
-      attention_score_weights: MONITORING_CONFIG.attentionScoreWeights,
+      attention_score_weights: config.attentionScoreWeights,
     },
     open_l2: openTickets.length,
     action_overdue: count("action_overdue"),
@@ -110,6 +139,8 @@ export function buildOperationalSummary(tickets: MonitoredTicket[], now = Date.n
     waiting_l3: count("waiting_l3"),
     waiting_l2_verification: count("waiting_l2_verification"),
     retest_due_today: count("retest_due_today"),
+    retest_overdue: count("retest_overdue"),
+    next_check_reminder: count("next_check_reminder"),
     verification_failed: count("verification_failed"),
     inactive_ticket: count("inactive_ticket"),
     sla_demo_at_risk: count("sla_at_risk"),
@@ -127,7 +158,9 @@ export function getAttentionTickets(
   },
 ): MonitoredTicket[] {
   return tickets
-    .filter((ticket) => ticket.l2_monitoring_status !== "closed" && ticket.operational_attention_score > 0)
+    .filter((ticket) =>
+      ticket.l2_monitoring_status !== "closed"
+      && Object.values(ticket.monitoring_flags).some(Boolean))
     .filter((ticket) => !filters.l2Assignee || ticket.l2_assignee === filters.l2Assignee)
     .filter((ticket) => !filters.l2MonitoringStatus || ticket.l2_monitoring_status === filters.l2MonitoringStatus)
     .filter((ticket) => !filters.severity || ticket.severity === filters.severity)

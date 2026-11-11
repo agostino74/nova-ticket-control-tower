@@ -64,6 +64,10 @@ export const demoOperationalSummary: OperationalSummary = {
   configuration: {
     timezone: "Europe/Rome",
     inactive_after_hours: 24,
+    waiting_l3_after_hours: 24,
+    waiting_l2_verification_after_hours: 8,
+    next_check_reminder_hours: 2,
+    retest_overdue_grace_hours: 0,
     sla_risk_threshold_percent: 80,
     sla_target_hours: { Critical: 4, High: 8, Medium: 24, Low: 72 },
     attention_score_weights: {
@@ -73,6 +77,8 @@ export const demoOperationalSummary: OperationalSummary = {
       waiting_l3: 10,
       waiting_l2_verification: 20,
       retest_due_today: 20,
+      retest_overdue: 40,
+      next_check_reminder: 10,
       verification_failed: 30,
       inactive_ticket: 20,
       sla_at_risk: 30,
@@ -86,6 +92,8 @@ export const demoOperationalSummary: OperationalSummary = {
   waiting_l3: 0,
   waiting_l2_verification: 1,
   retest_due_today: 0,
+  retest_overdue: 0,
+  next_check_reminder: 0,
   verification_failed: 0,
   inactive_ticket: 0,
   sla_demo_at_risk: 0,

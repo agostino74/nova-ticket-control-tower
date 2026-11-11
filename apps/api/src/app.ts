@@ -6,12 +6,55 @@ import { ALLOWED_TRANSITIONS } from "@nova/shared";
 import { getTicket, listTickets } from "./tickets/repository";
 import { buildOperationalSummary, getAttentionTickets } from "./tickets/monitoring";
 import { registerTicketRoutes } from "./tickets/routes";
+import {
+  getOperationalConfiguration,
+  getOperationalConfigurationHistory,
+  resetOperationalConfiguration,
+  saveOperationalConfiguration,
+} from "./config/operational";
+import { MONITORING_CONFIG } from "./config/sla";
 
 export function createApp(db: Database.Database) {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/api/configuration/operational", (_req, res) => res.json({
+    configuration: getOperationalConfiguration(db),
+    history: getOperationalConfigurationHistory(db),
+    slaDemo: {
+      mode: MONITORING_CONFIG.mode,
+      timezone: MONITORING_CONFIG.timezone,
+      riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
+      targetHours: MONITORING_CONFIG.slaTargetHours,
+    },
+  }));
+  app.put("/api/configuration/operational", (req, res) => {
+    const configuration = saveOperationalConfiguration(db, req.body);
+    return res.json({
+      configuration,
+      history: getOperationalConfigurationHistory(db),
+      slaDemo: {
+        mode: MONITORING_CONFIG.mode,
+        timezone: MONITORING_CONFIG.timezone,
+        riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
+        targetHours: MONITORING_CONFIG.slaTargetHours,
+      },
+    });
+  });
+  app.post("/api/configuration/operational/reset", (_req, res) => {
+    const configuration = resetOperationalConfiguration(db);
+    return res.json({
+      configuration,
+      history: getOperationalConfigurationHistory(db),
+      slaDemo: {
+        mode: MONITORING_CONFIG.mode,
+        timezone: MONITORING_CONFIG.timezone,
+        riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
+        targetHours: MONITORING_CONFIG.slaTargetHours,
+      },
+    });
+  });
   app.get("/api/tickets/attention", (req, res) => {
     const l2MonitoringStatus = typeof req.query.l2_monitoring_status === "string" ? req.query.l2_monitoring_status : undefined;
     if (l2MonitoringStatus && !TICKET_STATUSES.includes(l2MonitoringStatus as (typeof TICKET_STATUSES)[number])) {
@@ -45,7 +88,8 @@ export function createApp(db: Database.Database) {
 
   app.get("/api/dashboard/summary", (_req, res) => {
     const now = Date.now();
-    return res.json(buildOperationalSummary(listTickets(db, {}, now), now));
+    const config = getOperationalConfiguration(db);
+    return res.json(buildOperationalSummary(listTickets(db, {}, now, config), now, config));
   });
 
   app.get("/api/dashboard", (_req, res) => {

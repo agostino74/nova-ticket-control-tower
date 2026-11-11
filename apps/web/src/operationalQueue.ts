@@ -59,8 +59,8 @@ export function filterOperationalTickets(
 
 export function getQueueSection(ticket: MonitoredTicket): QueueSection {
   const flags = ticket.monitoring_flags;
-  if (flags.sla_breached || flags.sla_at_risk || flags.verification_failed || flags.action_overdue) return "urgent";
-  if (flags.waiting_l2_verification || flags.retest_due_today) return "verify";
+  if (flags.sla_breached || flags.sla_at_risk || flags.verification_failed || flags.action_overdue || flags.retest_overdue) return "urgent";
+  if (flags.waiting_l2_verification || flags.retest_due_today || flags.next_check_reminder) return "verify";
   if (flags.waiting_l3 || flags.inactive_ticket) return "monitor";
   if (flags.action_missing || flags.planning_incomplete) return "plan";
   return "regular";

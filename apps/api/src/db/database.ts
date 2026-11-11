@@ -95,6 +95,21 @@ export function migrateDatabase(db: Database.Database): void {
         version INTEGER PRIMARY KEY,
         applied_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS application_configuration (
+        config_key TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS configuration_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        config_key TEXT NOT NULL,
+        previous_value TEXT NOT NULL,
+        new_value TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
 
     const ticketColumns = columns(db, "tickets");
@@ -169,8 +184,19 @@ export function migrateDatabase(db: Database.Database): void {
       BEGIN
         SELECT RAISE(ABORT, 'ticket_events are append-only');
       END;
+      CREATE TRIGGER IF NOT EXISTS configuration_events_no_update
+      BEFORE UPDATE ON configuration_events
+      BEGIN
+        SELECT RAISE(ABORT, 'configuration_events are append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS configuration_events_no_delete
+      BEFORE DELETE ON configuration_events
+      BEGIN
+        SELECT RAISE(ABORT, 'configuration_events are append-only');
+      END;
       INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, datetime('now'));
       INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, datetime('now'));
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, datetime('now'));
     `);
   })();
 }
