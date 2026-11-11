@@ -152,6 +152,14 @@ test("dashboard fits supported desktop and tablet viewport widths", async () => 
       const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       assert.ok(documentWidth <= width, `unexpected horizontal overflow at ${width}px: ${documentWidth}px`);
     }
+    await page.setViewportSize({ width: 768, height: 768 });
+    await page.getByRole("button", { name: "Tutta la coda" }).click();
+    const ticketCard = page.locator(".operational-ticket").filter({ hasText: "INC1004836" });
+    await ticketCard.getByRole("button", { name: "Apri dettaglio INC1004836" }).click();
+    await page.locator(".next-step-guide").getByText("Cosa dobbiamo fare adesso?").waitFor();
+    await page.locator(".verification-guide").getByText("Una soluzione dichiarata completata da L3 non equivale automaticamente a un ticket verificato.").waitFor();
+    const detailWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(detailWidth <= 768, `unexpected ticket detail overflow at 768px: ${detailWidth}px`);
   } finally {
     await page.close();
   }

@@ -758,7 +758,38 @@ export function TicketDetailView({
           </section>
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">C · PROSSIMA AZIONE</span><h2>Pianificazione L2</h2></div></div>
+            <div className="card-title"><div><span className="card-kicker">C · PIANIFICAZIONE L2</span><h2>Prossimo passo operativo</h2></div></div>
+            <div className="ux-guide next-step-guide">
+              <p>Indica cosa deve accadere adesso per far avanzare il ticket, chi ne è responsabile e quando L2 dovrà ricontrollarlo.</p>
+              <div className="operational-questions" aria-label="Domande per definire il prossimo passo">
+                <strong>COSA deve succedere?</strong>
+                <strong>CHI deve occuparsene?</strong>
+                <strong>QUANDO L2 deve ricontrollare?</strong>
+              </div>
+              <div className="step-verification-contrast" aria-label="Differenza tra prossimo passo e verifica">
+                <div><strong>C · Prossimo passo operativo</strong><span>“Cosa dobbiamo fare adesso?”</span></div>
+                <div><strong>E · Verifica della soluzione</strong><span>“La soluzione ha funzionato davvero?”</span></div>
+              </div>
+              <div className="next-step-examples">
+                <strong>Esempi di prossimo passo:</strong>
+                <ul>
+                  <li>Attendere analisi tecnica L3</li>
+                  <li>Richiedere evidenze all'utente</li>
+                  <li>Verificare dati applicativi</li>
+                  <li>Sollecitare risposta L3</li>
+                  <li>Eseguire retest della correzione</li>
+                </ul>
+              </div>
+              <p className="guidance-note">Il Prossimo passo operativo deve essere aggiornato ogni volta che cambia ciò che deve succedere per far avanzare il ticket.</p>
+              <details className="informative-example">
+                <summary>Esempio informativo (non viene salvato)</summary>
+                <dl>
+                  <div><dt>Prossimo passo</dt><dd>Attendere esito analisi tecnica L3</dd></div>
+                  <div><dt>Responsabile</dt><dd>Team L3</dd></div>
+                  <div><dt>Ricontrollare entro</dt><dd>12/11/2026 14:00</dd></div>
+                </dl>
+              </details>
+            </div>
             <div className={`next-action-summary action-${ticket.next_action_status}`} role="status">
               <div className="next-action-summary-top">
                 <span>STATO DELL'AZIONE</span>
@@ -804,7 +835,8 @@ export function TicketDetailView({
 
           {canVerify && (
             <section className="content-card verification-card">
-              <div className="card-title"><div><span className="card-kicker">E · VERIFICHE E RETEST</span><h2>Registra verifica</h2></div></div>
+              <div className="card-title"><div><span className="card-kicker">E · VERIFICA DELLA SOLUZIONE</span><h2>Registra verifica</h2></div></div>
+              <p className="muted-copy">Usa questa sezione per registrare l'esito del retest o del controllo della soluzione disponibile.</p>
               <form className="form-grid compact-form" onSubmit={onVerification}>
                 <Field label="Tipo verifica" name="verification_type" required defaultValue="Retest funzionale" />
                 <label className="field">Data e ora<input type="datetime-local" name="verified_at" defaultValue={dateTimeLocal(new Date())} required /></label>
@@ -853,7 +885,38 @@ export function TicketDetailView({
           </section>
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">E · VERIFICHE E RETEST</span><h2>Verifiche registrate</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
+            <div className="card-title"><div><span className="card-kicker">E · VERIFICA DELLA SOLUZIONE</span><h2>Verifica della soluzione</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
+            <div className="ux-guide verification-guide">
+              <p>Utilizza questa sezione quando è disponibile una soluzione, fix, configurazione o intervento che L2 deve verificare.</p>
+              <p className="verification-caveat">Una soluzione dichiarata completata da L3 non equivale automaticamente a un ticket verificato.</p>
+              <ol className="verification-sequence" aria-label="Sequenza di verifica della soluzione">
+                <li>Soluzione disponibile <span aria-hidden="true">→</span></li>
+                <li>In attesa verifica L2 <span aria-hidden="true">→</span></li>
+                <li>Retest / controllo <span aria-hidden="true">→</span></li>
+                <li>Esito OK oppure KO</li>
+              </ol>
+              <p>Usa questa sezione per registrare:</p>
+              <ul className="verification-checklist">
+                <li>tipo di verifica</li>
+                <li>ambiente</li>
+                <li>data della verifica</li>
+                <li>esito OK/KO</li>
+                <li>note</li>
+                <li>evidenze</li>
+                <li>eventuale conferma dell'utente</li>
+              </ul>
+              <details className="workflow-scenarios">
+                <summary>Come coordinare il prossimo passo con la verifica</summary>
+                <ol>
+                  <li><strong>L3 sta analizzando:</strong> C — Attendere analisi tecnica L3. E — Non ancora necessario.</li>
+                  <li><strong>L3 applica la correzione:</strong> C — Eseguire retest della correzione. E — Registrare la verifica.</li>
+                  <li><strong>Retest KO:</strong> E — Registra Verifica KO. C — Trasmettere esito KO a L3 / attendere nuova correzione.</li>
+                  <li><strong>Nuova correzione disponibile:</strong> C — Eseguire nuovo retest. E — Registrare una nuova verifica.</li>
+                  <li><strong>Retest OK:</strong> E — Registra Verifica OK. La chiusura resta consentita solo dopo la verifica OK documentata.</li>
+                </ol>
+              </details>
+            </div>
+            <h3 className="verification-history-title">Verifiche registrate</h3>
             {ticket.verifications.length === 0 ? <p className="muted-copy">Nessuna verifica ancora registrata.</p> : (
               <div className="verification-list">
                 {ticket.verifications.map((verification) => (
