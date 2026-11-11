@@ -117,24 +117,46 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
   app.patch("/api/tickets/:id", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
-    if (!db.prepare("SELECT id FROM tickets WHERE id = ?").get(id)) {
+    const currentTicket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as
+      | (Record<string, unknown> & { opened_at: string; priority: string })
+      | undefined;
+    if (!currentTicket) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
     const input = editableTicket.parse(req.body);
     const entries = Object.entries(input).filter(([, value]) => value !== undefined);
     if (!entries.length) return res.status(400).json({ error: "Nessun campo da aggiornare." });
+    const changedEntries = entries.filter(([key, value]) => currentTicket[key] !== value);
+    if (!changedEntries.length) return res.json(getTicket(db, id));
     const now = new Date().toISOString();
-    const ticket = db.prepare("SELECT opened_at, priority FROM tickets WHERE id = ?").get(id) as { opened_at: string; priority: string };
-    const values: Record<string, string | null> = Object.fromEntries(entries) as Record<string, string | null>;
-    if (values.priority) values.sla_due_at = getSlaDueAt(ticket.opened_at, values.priority);
+    const values: Record<string, string | null> = Object.fromEntries(changedEntries) as Record<string, string | null>;
+    if (values.priority) values.sla_due_at = getSlaDueAt(currentTicket.opened_at, values.priority);
     const assignments = Object.keys(values).map((key) => `${key} = @${key}`).join(", ");
     db.transaction(() => {
       db.prepare(`UPDATE tickets SET ${assignments}, updated_at = @updated_at, last_activity_at = @last_activity_at WHERE id = @id`)
         .run({ ...values, updated_at: now, last_activity_at: now, id });
-      db.prepare(`
+      const eventInsert = db.prepare(`
         INSERT INTO ticket_events (ticket_id, event_type, from_l2_monitoring_status, to_l2_monitoring_status, description, actor, created_at)
-        VALUES (?, 'updated', NULL, NULL, ?, 'Operatore L2', ?)
-      `).run(id, `Aggiornati: ${Object.keys(values).filter((key) => key !== "sla_due_at").join(", ")}`, now);
+        VALUES (?, ?, NULL, NULL, ?, 'Operatore L2', ?)
+      `);
+      const actionLabels: Record<string, string> = {
+        next_action: "Prossima azione",
+        next_action_owner: "Responsabile prossima azione",
+        next_check_at: "Data prossimo controllo",
+      };
+      for (const [field, value] of changedEntries) {
+        const label = actionLabels[field];
+        if (!label) continue;
+        const oldValue = currentTicket[field];
+        const displayValue = (item: unknown) => item === null || item === "" ? "non impostato" : String(item);
+        eventInsert.run(id, field, `${label}: "${displayValue(oldValue)}" → "${displayValue(value)}"`, now);
+      }
+      const otherChanges = changedEntries
+        .filter(([field]) => !(field in actionLabels))
+        .map(([field]) => field);
+      if (otherChanges.length) {
+        eventInsert.run(id, "updated", `Aggiornati: ${otherChanges.join(", ")}`, now);
+      }
     })();
     return res.json(getTicket(db, id));
   });
@@ -219,7 +241,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
     if (!db.prepare("SELECT id FROM tickets WHERE id = ?").get(id)) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
-    const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at DESC, id DESC").all(id);
+    const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at ASC, id ASC").all(id);
     return res.json(events);
   });
 }

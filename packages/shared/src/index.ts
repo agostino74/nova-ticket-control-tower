@@ -15,6 +15,7 @@ export const TICKET_STATUSES = [
 
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 export type VerificationOutcome = "OK" | "KO";
+export type NextActionStatus = "regular" | "overdue" | "missing" | "incomplete";
 
 export const STATUS_LABELS: Record<TicketStatus, string> = {
   new: "Da prendere in carico",
@@ -72,6 +73,7 @@ export interface Ticket {
   next_action: string | null;
   next_action_owner: string | null;
   next_check_at: string | null;
+  next_action_status: NextActionStatus;
   sla_due_at: string;
   servicenow_status: string;
   l2_monitoring_status: TicketStatus;

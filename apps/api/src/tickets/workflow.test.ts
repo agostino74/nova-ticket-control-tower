@@ -76,6 +76,14 @@ test("L3 resolution requires L2 verification; KO reopens and only documented OK 
   await request(`/api/tickets/${ticketId}/transitions`, "POST", { to_l2_monitoring_status: "awaiting_l2_verification" });
 
   const beforeOfficialUpdate = await request(`/api/tickets/${ticketId}`, "GET");
+  const beforeUpdateTicket = beforeOfficialUpdate.data as {
+    last_activity_at: string;
+    events: Array<{ event_type: string; to_l2_monitoring_status: string | null; created_at: string }>;
+  };
+  const transitionEvent = beforeUpdateTicket.events.find((event) =>
+    event.event_type === "transition" && event.to_l2_monitoring_status === "awaiting_l2_verification");
+  assert.ok(transitionEvent);
+  assert.equal(transitionEvent.created_at, beforeUpdateTicket.last_activity_at);
   const oldLastActivity = "2020-01-01T00:00:00.000Z";
   db.prepare("UPDATE tickets SET last_activity_at = ? WHERE id = ?").run(oldLastActivity, ticketId);
   const resolvedByServiceNow = await request(`/api/tickets/${ticketId}`, "PATCH", { servicenow_status: "Resolved" });
@@ -104,7 +112,15 @@ test("L3 resolution requires L2 verification; KO reopens and only documented OK 
   };
   const failed = await request(`/api/tickets/${ticketId}/verifications`, "POST", verification);
   assert.equal(failed.response.status, 201);
-  assert.equal((failed.data as { l2_monitoring_status: string }).l2_monitoring_status, "verification_ko");
+  const failedTicket = failed.data as {
+    l2_monitoring_status: string;
+    last_activity_at: string;
+    events: Array<{ event_type: string; created_at: string }>;
+  };
+  assert.equal(failedTicket.l2_monitoring_status, "verification_ko");
+  const verificationEvent = failedTicket.events.find((event) => event.event_type === "verification");
+  assert.ok(verificationEvent);
+  assert.equal(verificationEvent.created_at, failedTicket.last_activity_at);
   const koClose = await request(`/api/tickets/${ticketId}/transitions`, "POST", { to_l2_monitoring_status: "closed" });
   assert.equal(koClose.response.status, 409);
 

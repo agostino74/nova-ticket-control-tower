@@ -4,6 +4,7 @@ import {
   STATUS_LABELS,
   TICKET_STATUSES,
   type DashboardSummary,
+  type NextActionStatus,
   type Ticket,
   type TicketEvent,
   type TicketStatus,
@@ -20,10 +21,39 @@ function formatDate(value: string | null | undefined): string {
   return new Intl.DateTimeFormat("it-IT", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
 }
 
+function formatElapsed(value: string): string {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return "—";
+  const totalMinutes = Math.floor(Math.max(0, Date.now() - timestamp) / 60_000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return `${days}g ${hours}h`;
+  if (hours) return `${hours}h ${minutes}m`;
+  return `${minutes} min`;
+}
+
 function dateTimeLocal(value: string | Date): string {
   const date = new Date(value);
   date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
   return date.toISOString().slice(0, 16);
+}
+
+const actionStatusLabels: Record<NextActionStatus, string> = {
+  regular: "Azione regolare",
+  overdue: "Azione scaduta",
+  missing: "Azione mancante",
+  incomplete: "Pianificazione incompleta",
+};
+
+function eventLabel(event: TicketEvent): string {
+  if (event.to_l2_monitoring_status) return STATUS_LABELS[event.to_l2_monitoring_status];
+  if (event.event_type === "created") return "Ticket creato";
+  if (event.event_type === "next_action") return "Prossima azione modificata";
+  if (event.event_type === "next_action_owner") return "Responsabile modificato";
+  if (event.event_type === "next_check_at") return "Prossimo controllo modificato";
+  if (event.event_type === "verification") return "Verifica registrata";
+  return "Dati aggiornati";
 }
 
 function statusClass(status: TicketStatus): string {
@@ -480,13 +510,25 @@ function TicketDetailView({
               <Info label="Impatto / urgenza" value={`${ticket.impact} / ${ticket.urgency}`} /><Info label="Assegnatario L2" value={ticket.l2_assignee} />
               <Info label="Gruppo L3" value={ticket.l3_group ?? "—"} /><Info label="Data escalation" value={formatDate(ticket.escalated_at)} />
               <Info label="Azure DevOps" value={ticket.ado_id ?? "—"} /><Info label="Release / hotfix" value={ticket.release ?? "—"} />
-              <Info label="SLA target demo" value={formatDate(ticket.sla_due_at)} /><Info label="Stato L2 dal" value={formatDate(ticket.status_since)} />
-              <Info label="Ultima attività" value={formatDate(ticket.last_activity_at)} />
+              <Info label="Tempo nello stato L2" value={`${formatElapsed(ticket.status_since)} · dal ${formatDate(ticket.status_since)}`} />
+              <Info label="Tempo dall'ultima attività" value={`${formatElapsed(ticket.last_activity_at)} · ${formatDate(ticket.last_activity_at)}`} />
+              <Info label="SLA target demo" value={formatDate(ticket.sla_due_at)} />
             </div>
           </section>
 
           <section className="content-card">
             <div className="card-title"><div><span className="card-kicker">PIANIFICAZIONE L2</span><h2>Prossima azione</h2></div></div>
+            <div className={`next-action-summary action-${ticket.next_action_status}`} role="status">
+              <div className="next-action-summary-top">
+                <span>STATO DELL'AZIONE</span>
+                <strong className={`action-status-badge action-badge-${ticket.next_action_status}`}>{actionStatusLabels[ticket.next_action_status]}</strong>
+              </div>
+              <p>{ticket.next_action?.trim() || "Nessuna attività pianificata."}</p>
+              <div className="info-grid next-action-info">
+                <Info label="Responsabile" value={ticket.next_action_owner ?? "Non assegnato"} />
+                <Info label="Scadenza / prossimo controllo" value={formatDate(ticket.next_check_at)} />
+              </div>
+            </div>
             <form className="form-grid compact-form" onSubmit={onSaveNextAction}>
               <Field label="Gruppo L3" name="l3_group" defaultValue={ticket.l3_group ?? ""} />
               <Field label="ID Azure DevOps" name="ado_id" defaultValue={ticket.ado_id ?? ""} />
@@ -518,13 +560,13 @@ function TicketDetailView({
           )}
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">TRACCIABILITÀ</span><h2>Storico attività</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
-            <div className="timeline">
+            <div className="card-title"><div><span className="card-kicker">TIMELINE APPEND-ONLY</span><h2>Tracciabilità</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
+            <div className="timeline" aria-label="Tracciabilità cronologica">
               {ticket.events.map((event) => (
                 <div className="timeline-item" key={event.id}>
                   <span className={event.event_type === "verification" ? "timeline-dot verify" : "timeline-dot"} />
                   <div className="timeline-content">
-                    <div className="timeline-top"><strong>{event.to_l2_monitoring_status ? STATUS_LABELS[event.to_l2_monitoring_status] : event.event_type === "updated" ? "Dati aggiornati" : "Ticket creato"}</strong><time>{formatDate(event.created_at)}</time></div>
+                    <div className="timeline-top"><strong>{eventLabel(event)}</strong><time>{formatDate(event.created_at)}</time></div>
                     <p>{event.description}</p><small>{event.actor}</small>
                   </div>
                 </div>

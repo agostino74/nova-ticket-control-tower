@@ -159,7 +159,18 @@ export function migrateDatabase(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_tickets_next_check ON tickets(next_check_at);
       CREATE INDEX IF NOT EXISTS idx_events_ticket ON ticket_events(ticket_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_verifications_ticket ON verifications(ticket_id, verified_at);
+      CREATE TRIGGER IF NOT EXISTS ticket_events_no_update
+      BEFORE UPDATE ON ticket_events
+      BEGIN
+        SELECT RAISE(ABORT, 'ticket_events are append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS ticket_events_no_delete
+      BEFORE DELETE ON ticket_events
+      BEGIN
+        SELECT RAISE(ABORT, 'ticket_events are append-only');
+      END;
       INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, datetime('now'));
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, datetime('now'));
     `);
   })();
 }
