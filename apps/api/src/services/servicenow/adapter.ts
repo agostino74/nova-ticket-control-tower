@@ -7,5 +7,6 @@ export interface ServiceNowTicketSnapshot {
 }
 
 export interface ServiceNowAdapter {
+  // TODO: evolvere il contratto solo dopo aver definito i requisiti d'integrazione (docs/ARCHITECTURE.md).
   getTicketByNumber(number: string): Promise<ServiceNowTicketSnapshot | null>;
 }

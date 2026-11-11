@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
-    "test": "tsx --test src/**/*.test.ts src/**/*.test.tsx"
+    "test": "tsx --test src/**/*.test.ts src/**/*.test.tsx e2e/**/*.test.ts"
   },
   "dependencies": {
     "@nova/shared": "1.0.0",
@@ -16,6 +16,7 @@
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.65.0",
     "vite": "^6.0.11"
   }
 }

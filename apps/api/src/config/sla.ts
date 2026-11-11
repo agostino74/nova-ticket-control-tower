@@ -41,8 +41,12 @@ export type SlaLevel = (typeof slaLevels)[number];
 export type OperationalFlagName = keyof z.infer<typeof attentionWeightsSchema>;
 
 const configPath = path.resolve(__dirname, "../../config/monitoring.demo.json");
-const configFile: unknown = JSON.parse(fs.readFileSync(configPath, "utf8"));
-export const MONITORING_CONFIG = monitoringConfigSchema.parse(configFile);
+export function loadMonitoringConfig(filename = configPath) {
+  const configFile: unknown = JSON.parse(fs.readFileSync(filename, "utf8"));
+  return monitoringConfigSchema.parse(configFile);
+}
+
+export const MONITORING_CONFIG = loadMonitoringConfig();
 
 export interface SlaMetrics {
   mode: "DEMO";
