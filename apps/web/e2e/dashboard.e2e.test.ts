@@ -203,6 +203,56 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
   }
 }, { timeout: 60_000 });
 
+test("closed history supports diagnosis, read-only detail, full timeline, and supported viewports", async () => {
+  assert.ok(browser);
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  try {
+    await page.goto(webBaseUrl, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Storico ticket chiusi" }).click();
+    await page.getByRole("heading", { name: "Storico ticket chiusi" }).waitFor();
+    await page.getByRole("searchbox", { name: "Ricerca testuale" }).fill("Liquidazione timeout");
+    assert.equal(await page.locator(".history-ticket-card").count(), 1);
+    await page.getByRole("button", { name: "Ultimi 7 giorni" }).click();
+    assert.equal(await page.locator(".history-ticket-card").count(), 1);
+    await page.getByRole("button", { name: "Tutti", exact: true }).click();
+    await page.getByRole("searchbox", { name: "Ricerca testuale" }).fill("nessuna corrispondenza");
+    assert.equal(await page.locator(".history-ticket-card").count(), 0);
+    await page.getByText("Nessun ticket corrisponde ai filtri selezionati.").waitFor();
+    await page.getByRole("button", { name: "Azzera filtri" }).click();
+    assert.ok(await page.locator(".history-ticket-card").count() > 0);
+    await page.getByRole("searchbox", { name: "Ricerca testuale" }).fill("");
+    await page.getByLabel("Modulo NOVA").selectOption("Liquidazione");
+    const multiCheck = page.locator(".history-ticket-card").filter({ hasText: "INC-DEMO-CLOSED-003" });
+    await multiCheck.getByRole("button", { name: "Apri dettaglio in sola lettura" }).click();
+    await page.locator(".closed-ticket-banner").getByText("TICKET CHIUSO", { exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Monitoraggio finale" }).waitFor();
+
+    const verificationEntries = page.locator(".verification-entry");
+    assert.equal(await verificationEntries.count(), 4);
+    assert.deepEqual(await verificationEntries.locator(".outcome").allTextContents(), ["KO", "KO", "KO", "OK"]);
+    assert.equal(await page.locator(".timeline-item").count(), 15);
+    assert.equal(await page.getByRole("button", { name: "Registra KO" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Registra OK" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Salva pianificazione" }).count(), 0);
+    assert.equal(await page.locator(".detail-main input, .detail-main textarea").count(), 0);
+
+    await page.getByRole("button", { name: "Torna allo storico ticket chiusi" }).click();
+    await page.getByLabel("Modulo NOVA").selectOption("");
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 1366, height: 768 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
+      assert.ok(await page.locator(".history-ticket-card").count() > 0);
+      const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+      assert.ok(documentWidth <= viewport.width, `unexpected history overflow at ${viewport.width}px`);
+    }
+  } finally {
+    await page.close();
+  }
+}, { timeout: 60_000 });
+
 test("L3 resolution remains separate from L2 verification and cannot close without OK", async () => {
   assert.ok(browser);
   const tickets = await (await fetch(`${apiBaseUrl}/api/tickets`)).json() as Array<{ id: number; number: string }>;

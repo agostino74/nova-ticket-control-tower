@@ -28,6 +28,149 @@ const samples = [
 ] as const;
 
 const demoFixtureVersion = 1;
+const closedHistoryFixtureVersion = 2;
+
+function seedClosedHistoryDemos(db: Database.Database): void {
+  const version = db.prepare("SELECT version FROM demo_seed_versions WHERE version = ?")
+    .get(closedHistoryFixtureVersion);
+  if (version) return;
+
+  const fixtures = [
+    {
+      number: "INC-DEMO-CLOSED-001",
+      title: "Liquidazione: timeout dopo invio pratica",
+      description: "Il calcolo della liquidazione supera il timeout con pratiche contenenti più allegati.",
+      module: "Liquidazione",
+      category: "Prestazioni",
+      subcategory: "Calcolo liquidazione",
+      severity: "S2",
+      assignee: "G. Ferri",
+      daysAgo: 4,
+      l3Group: "NOVA L3 - Liquidazione",
+      adoId: "NOVA-2041",
+      verifications: [{ outcome: "OK", notes: "Elaborazione completata entro il tempo atteso." }],
+    },
+    {
+      number: "INC-DEMO-CLOSED-002",
+      title: "Pagamento: esito non acquisito",
+      description: "L'esito positivo del flusso di pagamento non viene riportato sulla pratica.",
+      module: "Pagamenti",
+      category: "Integrazione",
+      subcategory: "Riconciliazione",
+      severity: "S1",
+      assignee: "M. Sala",
+      daysAgo: 18,
+      l3Group: "NOVA L3 - Pagamenti",
+      adoId: null,
+      verifications: [
+        { outcome: "KO", notes: "L'esito non viene ancora acquisito." },
+        { outcome: "OK", notes: "Esito acquisito correttamente dopo la correzione." },
+      ],
+    },
+    {
+      number: "INC-DEMO-CLOSED-003",
+      title: "Liquidazione: importo non aggiornato dopo rettifica",
+      description: "Dopo una rettifica, il riepilogo della liquidazione mostra l'importo precedente.",
+      module: "Liquidazione",
+      category: "Funzionale",
+      subcategory: "Rettifica pratica",
+      severity: "S2",
+      assignee: "L. Rinaldi",
+      daysAgo: 64,
+      l3Group: null,
+      adoId: null,
+      verifications: [
+        { outcome: "KO", notes: "Il riepilogo continua a mostrare l'importo precedente." },
+        { outcome: "KO", notes: "Il problema permane dopo il primo intervento." },
+        { outcome: "KO", notes: "La seconda correzione non risolve il caso con rettifica." },
+        { outcome: "OK", notes: "Importo aggiornato e verificato sul caso campione." },
+      ],
+    },
+  ] as const;
+
+  const insertTicket = db.prepare(`
+    INSERT INTO tickets (
+      sys_id, number, title, description, site, nova_module, function_name, reporter,
+      opened_at, category, subcategory, environment, impact, urgency, priority, severity,
+      l2_assignee, l3_group, ado_id, sla_due_at, servicenow_status, l2_monitoring_status,
+      status_since, last_activity_at, created_at, updated_at
+    ) VALUES (
+      @sys_id, @number, @title, @description, 'DEMO', @nova_module, @function_name, 'Segnalante DEMO',
+      @opened_at, @category, @subcategory, 'Collaudo', 'Medio', 'Media', '2 - High', @severity,
+      @l2_assignee, @l3_group, @ado_id, @sla_due_at, 'Closed', 'closed',
+      @closed_at, @closed_at, @opened_at, @closed_at
+    )
+  `);
+  const insertEvent = db.prepare(`
+    INSERT INTO ticket_events (
+      ticket_id, event_type, from_l2_monitoring_status, to_l2_monitoring_status, description, actor, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'Operatore DEMO', ?)
+  `);
+  const insertVerification = db.prepare(`
+    INSERT INTO verifications (
+      ticket_id, verification_type, verified_at, environment, executor, outcome, notes, evidence, user_confirmed
+    ) VALUES (?, 'Retest funzionale DEMO', ?, 'Collaudo', ?, ?, ?, NULL, 0)
+  `);
+
+  const create = db.transaction(() => {
+    for (const [index, fixture] of fixtures.entries()) {
+      const closedAt = new Date(Date.now() - fixture.daysAgo * 24 * 60 * 60 * 1000);
+      const openedAt = new Date(closedAt.getTime() - 36 * 60 * 60 * 1000);
+      const result = insertTicket.run({
+        sys_id: `NOVA-DEMO-CLOSED-${index + 1}`,
+        number: fixture.number,
+        title: fixture.title,
+        description: fixture.description,
+        nova_module: fixture.module,
+        function_name: fixture.subcategory,
+        opened_at: openedAt.toISOString(),
+        category: fixture.category,
+        subcategory: fixture.subcategory,
+        severity: fixture.severity,
+        l2_assignee: fixture.assignee,
+        l3_group: fixture.l3Group,
+        ado_id: fixture.adoId,
+        sla_due_at: getSlaDueAt(openedAt.toISOString(), "2 - High"),
+        closed_at: closedAt.toISOString(),
+      });
+      const ticketId = Number(result.lastInsertRowid);
+      let step = 0;
+      const event = (type: string, from: string | null, to: string | null, description: string) => {
+        const at = new Date(openedAt.getTime() + (++step * 60 * 60 * 1000)).toISOString();
+        insertEvent.run(ticketId, type, from, to, description, at);
+        return at;
+      };
+      event("created", null, "new", "Ticket DEMO acquisito nella Control Tower");
+      event("transition", "new", "preliminary_check", "Presa in carico L2");
+      event("transition", "preliminary_check", "l2_analysis", "Avvio analisi L2");
+      event("transition", "l2_analysis", "awaiting_l2_verification", "Correzione disponibile per verifica L2");
+      fixture.verifications.forEach((verification, verificationIndex) => {
+        const verifiedAt = event(
+          "verification",
+          "awaiting_l2_verification",
+          verification.outcome === "OK" ? "verification_ok" : "verification_ko",
+          `Verifica ${verification.outcome}: ${verification.notes}`,
+        );
+        insertVerification.run(ticketId, verifiedAt, fixture.assignee, verification.outcome, verification.notes);
+        if (verificationIndex < fixture.verifications.length - 1) {
+          event("transition", "verification_ko", "l2_analysis", "Pianificata una nuova correzione L2");
+          event("transition", "l2_analysis", "awaiting_l2_verification", "Correzione disponibile per nuovo retest");
+        }
+      });
+      insertEvent.run(
+        ticketId,
+        "transition",
+        "verification_ok",
+        "closed",
+        "Chiusura DEMO dopo verifica L2 positiva",
+        closedAt.toISOString(),
+      );
+    }
+    db.prepare("INSERT INTO demo_seed_versions (version, applied_at) VALUES (?, ?)")
+      .run(closedHistoryFixtureVersion, new Date().toISOString());
+  });
+  create();
+}
 
 function refreshExistingDemoFixtures(db: Database.Database): void {
   const updates: Array<{ number: string; fields: Record<string, string | null> }> = [
@@ -121,6 +264,7 @@ export function seedDatabase(db: Database.Database): void {
       db.prepare("INSERT INTO demo_seed_versions (version, applied_at) VALUES (?, ?)")
         .run(demoFixtureVersion, new Date().toISOString());
     }
+    seedClosedHistoryDemos(db);
     return;
   }
 
@@ -193,4 +337,5 @@ export function seedDatabase(db: Database.Database): void {
   createSamples();
   db.prepare("INSERT INTO demo_seed_versions (version, applied_at) VALUES (?, ?)")
     .run(demoFixtureVersion, new Date().toISOString());
+  seedClosedHistoryDemos(db);
 }

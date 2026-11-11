@@ -3,7 +3,7 @@ import { MONITORING_FLAGS, TICKET_STATUSES, type MonitoringFlag } from "@nova/sh
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import { ALLOWED_TRANSITIONS } from "@nova/shared";
-import { getTicket, listTickets } from "./tickets/repository";
+import { getTicket, listClosedTicketHistory, listTickets } from "./tickets/repository";
 import { buildOperationalSummary, getAttentionTickets } from "./tickets/monitoring";
 import { registerTicketRoutes } from "./tickets/routes";
 import {
@@ -72,6 +72,7 @@ export function createApp(db: Database.Database) {
       monitoringFlag: monitoringFlag as MonitoringFlag | undefined,
     }));
   });
+  app.get("/api/tickets/history", (_req, res) => res.json(listClosedTicketHistory(db)));
   app.get("/api/tickets", (req, res) => {
     const l2MonitoringStatus = typeof req.query.l2_monitoring_status === "string" ? req.query.l2_monitoring_status : undefined;
     if (l2MonitoringStatus && !TICKET_STATUSES.includes(l2MonitoringStatus as (typeof TICKET_STATUSES)[number])) {

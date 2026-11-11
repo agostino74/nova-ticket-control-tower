@@ -419,3 +419,51 @@ tbody tr:last-child td { border-bottom: 0; }
   .settings-actions { align-items: stretch; flex-direction: column; }
   .settings-actions .button { width: 100%; }
 }
+.history-page { display: grid; min-width: 0; gap: 12px; }
+.history-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 15px; border: 1px solid #dfe5ee; border-radius: 8px; background: #fff; }
+.history-filters > label, .history-date-filters { display: grid; align-content: start; gap: 5px; min-width: 0; color: #34425a; font-size: 12px; font-weight: 650; }
+.history-filters input, .history-filters select { width: 100%; min-width: 0; height: 36px; border: 1px solid #bfcada; border-radius: 5px; background: #fff; padding: 0 9px; color: #25334a; font-size: 12px; }
+.history-filters input:focus, .history-filters select:focus { border-color: #356acb; box-shadow: 0 0 0 3px #356acb22; outline: 0; }
+.history-search { grid-column: span 2; }
+.history-date-filters > span { color: #34425a; }
+.history-quick-filters { display: flex; flex-wrap: wrap; gap: 5px; }
+.history-quick-filters button { min-height: 31px; border: 1px solid #cbd4e1; border-radius: 5px; background: #fff; color: #34425a; padding: 5px 8px; font-size: 11px; }
+.history-quick-filters button.selected { border-color: #315ebd; background: #eaf0ff; color: #183778; font-weight: 700; }
+.history-date-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.history-date-inputs label { display: grid; gap: 4px; color: #45536b; font-size: 11px; font-weight: 600; }
+.history-reset { align-self: end; justify-self: start; }
+.history-results { margin: 0 0 2px; color: #45536b; }
+.history-results-list { display: grid; gap: 11px; min-width: 0; }
+.history-ticket-card { min-width: 0; padding: 16px; border: 1px solid #dfe5ee; border-radius: 8px; background: #fff; box-shadow: var(--card-shadow); }
+.history-ticket-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; min-width: 0; }
+.history-ticket-heading > div { min-width: 0; }
+.history-ticket-link { border: 0; background: transparent; padding: 0; color: #244eae; text-align: left; font-size: 15px; font-weight: 750; line-height: 1.4; overflow-wrap: anywhere; }
+.history-ticket-link:hover { color: #183778; text-decoration: underline; text-underline-offset: 3px; }
+.history-ticket-heading p { margin: 5px 0 0; color: #526179; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.history-closed-label { flex: 0 0 auto; padding: 6px 8px; border: 1px solid #9aa8bb; border-radius: 4px; background: #f1f3f6; color: #34425a; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.history-ticket-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 15px; margin-top: 15px; }
+.history-ticket-facts > div { min-width: 0; }
+.history-ticket-facts > div > span { display: block; margin-bottom: 4px; color: #596980; font-size: 10px; font-weight: 650; }
+.history-ticket-facts > div > b { display: block; color: #263650; font-size: 12px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.history-ticket-facts .history-verification-notes { grid-column: span 2; }
+.history-open-button { margin-top: 14px; border: 1px solid #bfcada; border-radius: 5px; background: #fff; color: #244eae; padding: 7px 10px; font-size: 11px; font-weight: 700; }
+.history-open-button:hover { border-color: #315ebd; background: #f5f8ff; }
+.closed-ticket-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: -4px 0 15px; padding: 12px 15px; border: 1px solid #9aa8bb; border-left: 4px solid #34425a; border-radius: 7px; background: #f1f3f6; color: #263650; font-size: 12px; }
+.closed-ticket-banner strong { font-size: 13px; letter-spacing: .04em; }
+
+@media (max-width: 1100px) {
+  .history-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .history-search { grid-column: span 2; }
+  .history-ticket-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 800px) {
+  .history-ticket-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .history-filters { grid-template-columns: 1fr; padding: 11px; }
+  .history-search { grid-column: auto; }
+  .history-ticket-card { padding: 12px; }
+  .history-ticket-heading { flex-direction: column; }
+  .history-ticket-facts { grid-template-columns: 1fr; }
+  .history-ticket-facts .history-verification-notes { grid-column: auto; }
+}

@@ -21,9 +21,13 @@ test("demo data covers the dashboard monitoring scenarios and preserves other as
   const overdue = ticketByNumber("INC1004798");
   const missingAction = ticketByNumber("INC1004880");
   const incompletePlan = ticketByNumber("INC1004760");
+  db.prepare("UPDATE tickets SET status_since = ? WHERE number = 'INC1004836'")
+    .run(new Date(Date.now() - 10 * 60 * 60 * 1000).toISOString());
   const waitingL2 = ticketByNumber("INC1004836");
   const retestToday = ticketByNumber("INC1004612");
   const verificationKo = ticketByNumber("INC1004588");
+  db.prepare("UPDATE tickets SET next_check_at = ? WHERE number = 'INC1004822'")
+    .run(new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString());
   const regular = ticketByNumber("INC1004822");
 
   assert.equal(breached.monitoring_flags.sla_breached, true);

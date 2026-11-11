@@ -136,4 +136,5 @@ test("L3 resolution requires L2 verification; KO reopens and only documented OK 
   const closed = await request(`/api/tickets/${ticketId}/transitions`, "POST", { to_l2_monitoring_status: "closed" });
   assert.equal(closed.response.status, 200);
   assert.equal((closed.data as { l2_monitoring_status: string }).l2_monitoring_status, "closed");
+  assert.ok((closed.data as { closed_at: string | null }).closed_at);
 });

@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type {
   MonitoredTicket,
   OperationalConfiguration,
+  ClosedTicketHistoryEntry,
   Ticket,
   TicketEvent,
   Verification,
@@ -15,6 +16,30 @@ export interface TicketFilters {
   l2MonitoringStatus?: string;
   search?: string;
   priority?: string;
+}
+
+export function listClosedTicketHistory(db: Database.Database): ClosedTicketHistoryEntry[] {
+  return db.prepare(`
+    SELECT tickets.id, tickets.number, tickets.title, tickets.description, tickets.nova_module,
+      tickets.category, tickets.subcategory, tickets.severity, tickets.l2_assignee, tickets.opened_at,
+      closure.created_at AS closed_at, tickets.servicenow_status, tickets.l2_monitoring_status,
+      tickets.l3_group, tickets.ado_id, verification.verified_at AS latest_verification_at,
+      verification.outcome AS latest_verification_outcome, verification.notes AS latest_verification_notes
+    FROM tickets
+    LEFT JOIN ticket_events AS closure
+      ON closure.id = (
+        SELECT id FROM ticket_events
+        WHERE ticket_id = tickets.id AND event_type = 'transition' AND to_l2_monitoring_status = 'closed'
+        ORDER BY created_at DESC, id DESC LIMIT 1
+      )
+    LEFT JOIN verifications AS verification
+      ON verification.id = (
+        SELECT id FROM verifications
+        WHERE ticket_id = tickets.id ORDER BY verified_at DESC, id DESC LIMIT 1
+      )
+    WHERE tickets.l2_monitoring_status = 'closed'
+    ORDER BY closure.created_at DESC, tickets.opened_at DESC, tickets.id DESC
+  `).all() as ClosedTicketHistoryEntry[];
 }
 
 export function listTickets(
@@ -66,5 +91,8 @@ export function getTicket(db: Database.Database, id: number) {
     const row = verification as Omit<Verification, "user_confirmed"> & { user_confirmed: number };
     return { ...row, user_confirmed: Boolean(row.user_confirmed) };
   }) as Verification[];
-  return { ...monitorTicket(ticket, Date.now(), verifications[0]?.outcome ?? null, config), events, verifications };
+  const closedAt = events
+    .filter((event) => event.to_l2_monitoring_status === "closed")
+    .pop()?.created_at ?? null;
+  return { ...monitorTicket(ticket, Date.now(), verifications[0]?.outcome ?? null, config), events, verifications, closed_at: closedAt };
 }

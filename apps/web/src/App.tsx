@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ALLOWED_TRANSITIONS,
+  type ClosedTicketHistoryEntry,
   MONITORING_FLAGS,
   STATUS_LABELS,
   TICKET_STATUSES,
@@ -27,9 +28,10 @@ import {
   type QueueSection,
 } from "./operationalQueue";
 import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
+import { emptyTicketHistoryFilters, filterClosedTicketHistory, type TicketHistoryFilters } from "./ticketHistory";
 
-type TicketDetail = MonitoredTicket & { events: TicketEvent[]; verifications: Verification[] };
-type Page = "dashboard" | "tickets" | "ticket" | "configuration";
+type TicketDetail = MonitoredTicket & { events: TicketEvent[]; verifications: Verification[]; closed_at?: string | null };
+type Page = "dashboard" | "tickets" | "history" | "ticket" | "configuration";
 type DashboardView = "grouped" | "all";
 
 interface ConfigurationResponse {
@@ -123,8 +125,11 @@ export default function App() {
   const [attentionTickets, setAttentionTickets] = useState<MonitoredTicket[]>([]);
   const [allOperationalTickets, setAllOperationalTickets] = useState<MonitoredTicket[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [historyTickets, setHistoryTickets] = useState<ClosedTicketHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [selected, setSelected] = useState<TicketDetail | null>(null);
-  const [detailReturnPage, setDetailReturnPage] = useState<"dashboard" | "tickets">("dashboard");
+  const [detailReturnPage, setDetailReturnPage] = useState<"dashboard" | "tickets" | "history">("dashboard");
   const [dashboardView, setDashboardView] = useState<DashboardView>("grouped");
   const [l2AssigneeFilter, setL2AssigneeFilter] = useState("");
   const [operationalStatusFilter, setOperationalStatusFilter] = useState("");
@@ -191,6 +196,24 @@ export default function App() {
   useEffect(() => {
     if (page === "tickets") void loadTickets();
   }, [loadTickets, page]);
+
+  useEffect(() => {
+    if (page !== "history") return;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError("");
+    void api<ClosedTicketHistoryEntry[]>("/tickets/history")
+      .then((data) => {
+        if (active) setHistoryTickets(data);
+      })
+      .catch((loadError: unknown) => {
+        if (active) setHistoryError(`Impossibile caricare lo storico. ${getErrorMessage(loadError)}`);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => { active = false; };
+  }, [page]);
 
   useEffect(() => {
     if (page !== "configuration") return;
@@ -265,7 +288,7 @@ export default function App() {
   const openTicket = async (id: number) => {
     setError("");
     try {
-      setDetailReturnPage(page === "tickets" ? "tickets" : "dashboard");
+      setDetailReturnPage(page === "history" ? "history" : page === "tickets" ? "tickets" : "dashboard");
       setSelected(await loadTicketDetail<TicketDetail>(id));
       setPage("ticket");
     } catch (loadError) {
@@ -367,7 +390,8 @@ export default function App() {
 
   const pageTitle = page === "dashboard" ? "Control Tower"
     : page === "tickets" ? "Ticket NOVA"
-      : page === "configuration" ? "Configurazione Control Tower"
+      : page === "history" ? "Storico ticket chiusi"
+        : page === "configuration" ? "Configurazione Control Tower"
         : selected?.number ?? "Ticket";
 
   return (
@@ -382,12 +406,11 @@ export default function App() {
           <button className={page === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setPage("dashboard")}>
             <span className="nav-icon">⌂</span> Control Tower
           </button>
-          <button className={page === "tickets" || page === "ticket" ? "nav-item active" : "nav-item"} onClick={() => setPage("tickets")}>
-            <span className="nav-icon">▤</span> Ticket
-            <span className="nav-count">{summary?.open_l2 ?? "—"}</span>
+          <button className={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>
+            <span className="nav-icon">▤</span> Storico ticket chiusi
           </button>
           <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")}>
-            <span className="nav-icon">⚙</span> Configurazione
+            <span className="nav-icon">⚙</span> Configurazione Control Tower
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -469,6 +492,16 @@ export default function App() {
               onOpen={openTicket}
               onCreate={createTicket}
             />
+          )}
+          {(page === "history" || (page === "ticket" && detailReturnPage === "history")) && (
+            <div hidden={page !== "history"}>
+              <TicketHistoryPage
+                tickets={historyTickets}
+                loading={historyLoading}
+                error={historyError}
+                onOpen={openTicket}
+              />
+            </div>
           )}
           {page === "ticket" && selected && (
             <TicketDetailView
@@ -903,6 +936,172 @@ function OperationalTicketCard({
   );
 }
 
+export function TicketHistoryPage({
+  tickets, loading, error, onOpen,
+}: {
+  tickets: ClosedTicketHistoryEntry[];
+  loading: boolean;
+  error: string;
+  onOpen: (id: number) => void;
+}) {
+  const [filters, setFilters] = useState<TicketHistoryFilters>(emptyTicketHistoryFilters);
+  const [timeRange, setTimeRange] = useState("all");
+  const visibleTickets = useMemo(() => filterClosedTicketHistory(tickets, filters), [filters, tickets]);
+  const modules = [...new Set(tickets.map((ticket) => ticket.nova_module).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it"));
+  const severities = [...new Set(tickets.map((ticket) => ticket.severity).filter(Boolean))].sort();
+  const assignees = [...new Set(tickets.map((ticket) => ticket.l2_assignee).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it"));
+  const categories = [...new Set(tickets.flatMap((ticket) => [ticket.category, ticket.subcategory]).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "it"));
+  const updateFilter = <K extends keyof TicketHistoryFilters>(key: K, value: TicketHistoryFilters[K]) => {
+    setFilters((current) => ({ ...current, [key]: value }));
+  };
+  const dateValue = (date: Date) => [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+  const selectRange = (days: number | null) => {
+    setTimeRange(days === null ? "all" : String(days));
+    if (days === null) {
+      setFilters((current) => ({ ...current, closedFrom: "", closedTo: "" }));
+      return;
+    }
+    const today = new Date();
+    const from = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    from.setDate(from.getDate() - days + 1);
+    setFilters((current) => ({
+      ...current,
+      closedFrom: dateValue(from),
+      closedTo: dateValue(today),
+    }));
+  };
+  const resetFilters = () => {
+    setFilters(emptyTicketHistoryFilters());
+    setTimeRange("all");
+  };
+
+  return (
+    <div className="history-page">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">CONSULTAZIONE · SUPPORTO OPERATIVO L2</div>
+          <h1>Storico ticket chiusi</h1>
+          <p>Ricerca interventi già gestiti, con verifiche e tracciabilità consultabili nel dettaglio.</p>
+        </div>
+        <span className="demo-label">SOLA LETTURA</span>
+      </div>
+
+      <section className="history-filters" aria-label="Ricerca e filtri storico ticket">
+        <label className="history-search">Ricerca testuale
+          <input
+            type="search"
+            value={filters.search}
+            onChange={(event) => updateFilter("search", event.target.value)}
+            placeholder="Numero, titolo, descrizione o modulo…"
+          />
+        </label>
+        <div className="history-date-filters">
+          <span>Data di chiusura</span>
+          <div className="history-quick-filters" role="group" aria-label="Intervallo rapido di chiusura">
+            {[["7", "Ultimi 7 giorni"], ["30", "Ultimi 30 giorni"], ["90", "Ultimi 90 giorni"]].map(([value, label]) => (
+              <button key={value} type="button" className={timeRange === value ? "selected" : ""}
+                aria-pressed={timeRange === value} onClick={() => selectRange(Number(value))}>{label}</button>
+            ))}
+            <button type="button" className={timeRange === "all" ? "selected" : ""} aria-pressed={timeRange === "all"}
+              onClick={() => selectRange(null)}>Tutti</button>
+            <button type="button" className={timeRange === "custom" ? "selected" : ""} aria-pressed={timeRange === "custom"}
+              onClick={() => {
+                setTimeRange("custom");
+                setFilters((current) => ({ ...current, closedFrom: "", closedTo: "" }));
+              }}>Intervallo personalizzato</button>
+          </div>
+          <div className="history-date-inputs">
+            <label>Chiuso dal<input type="date" value={filters.closedFrom} onChange={(event) => {
+              updateFilter("closedFrom", event.target.value);
+              setTimeRange("custom");
+            }} /></label>
+            <label>Chiuso al<input type="date" value={filters.closedTo} onChange={(event) => {
+              updateFilter("closedTo", event.target.value);
+              setTimeRange("custom");
+            }} /></label>
+          </div>
+        </div>
+        <label>Modulo NOVA
+          <select value={filters.module} onChange={(event) => updateFilter("module", event.target.value)}>
+            <option value="">Tutti i moduli</option>{modules.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Severity
+          <select value={filters.severity} onChange={(event) => updateFilter("severity", event.target.value)}>
+            <option value="">Tutte</option>{severities.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Assegnatario L2
+          <select value={filters.assignee} onChange={(event) => updateFilter("assignee", event.target.value)}>
+            <option value="">Tutti</option>{assignees.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Classificazione / categoria
+          <select value={filters.category} onChange={(event) => updateFilter("category", event.target.value)}>
+            <option value="">Tutte</option>{categories.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Esito ultima verifica
+          <select value={filters.verificationOutcome} onChange={(event) => updateFilter("verificationOutcome", event.target.value)}>
+            <option value="">Tutti gli esiti</option><option value="OK">OK</option><option value="KO">KO</option>
+          </select>
+        </label>
+        <button className="button button-secondary history-reset" type="button" onClick={resetFilters}>Azzera filtri</button>
+      </section>
+
+      <p className="results-count history-results" aria-live="polite">
+        {loading ? "Caricamento…" : `${visibleTickets.length} ${visibleTickets.length === 1 ? "risultato" : "risultati"}`}
+      </p>
+      {loading && <div className="queue-state" role="status">Caricamento dello storico…</div>}
+      {!loading && error && <div className="queue-state queue-state-error" role="alert">{error}</div>}
+      {!loading && !error && visibleTickets.length === 0 && (
+        <div className="queue-state" role="status">
+          {tickets.length === 0 ? "Non ci sono ticket chiusi nello storico." : "Nessun ticket corrisponde ai filtri selezionati."}
+        </div>
+      )}
+      {!loading && !error && visibleTickets.length > 0 && (
+        <section className="history-results-list" aria-label="Ticket chiusi">
+          {visibleTickets.map((ticket) => (
+            <article className="history-ticket-card" key={ticket.id}>
+              <div className="history-ticket-heading">
+                <div>
+                  <button type="button" className="history-ticket-link" onClick={() => onOpen(ticket.id)}>
+                    {ticket.number} · {ticket.title}
+                  </button>
+                  <p>{ticket.description}</p>
+                </div>
+                <span className="history-closed-label">TICKET CHIUSO</span>
+              </div>
+              <div className="history-ticket-facts">
+                <div><span>Modulo NOVA</span><b>{ticket.nova_module || "—"}</b></div>
+                <div><span>Categoria</span><b>{[ticket.category, ticket.subcategory].filter(Boolean).join(" / ") || "—"}</b></div>
+                <div><span>Severity</span><b>{ticket.severity || "—"}</b></div>
+                <div><span>Assegnatario L2</span><b>{ticket.l2_assignee || "—"}</b></div>
+                <div><span>Data apertura</span><b>{formatDate(ticket.opened_at)}</b></div>
+                <div><span>Data chiusura</span><b>{formatDate(ticket.closed_at)}</b></div>
+                <div><span>Stato ServiceNow</span><b>{ticket.servicenow_status || "—"}</b></div>
+                <div><span>Ultima verifica L2</span><b>
+                  {ticket.latest_verification_outcome
+                    ? `${ticket.latest_verification_outcome} · ${formatDate(ticket.latest_verification_at)}`
+                    : "Nessuna verifica disponibile"}
+                </b></div>
+                {ticket.latest_verification_notes && <div className="history-verification-notes"><span>Esito ultima verifica</span><b>{ticket.latest_verification_notes}</b></div>}
+                {(ticket.l3_group || ticket.ado_id) && <div><span>Riferimento L3</span><b>{[ticket.l3_group, ticket.ado_id].filter(Boolean).join(" · ")}</b></div>}
+              </div>
+              <button type="button" className="history-open-button" onClick={() => onOpen(ticket.id)}>Apri dettaglio in sola lettura</button>
+            </article>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
 function TicketList({
   tickets, loading, search, statusFilter, priorityFilter, onSearch, onStatus, onPriority, onOpen, onCreate,
 }: {
@@ -1018,19 +1217,29 @@ export function TicketDetailView({
 }) {
   const transitions = ALLOWED_TRANSITIONS[ticket.l2_monitoring_status];
   const canVerify = ticket.l2_monitoring_status === "awaiting_l2_verification" || ticket.l2_monitoring_status === "retest_planned";
+  const readOnly = ticket.l2_monitoring_status === "closed";
+  const orderedVerifications = [...ticket.verifications].sort((a, b) =>
+    Date.parse(a.verified_at) - Date.parse(b.verified_at) || a.id - b.id);
 
   return (
     <>
-      <button className="back-link" onClick={onBack}>← Torna ai ticket</button>
+      <button className="back-link" onClick={onBack}>{readOnly ? "← Torna allo storico ticket chiusi" : "← Torna ai ticket"}</button>
       <div className="detail-heading">
         <div>
           <div className="eyebrow">{ticket.number} <span className="detail-divider">·</span> APERTO IL {formatDate(ticket.opened_at)}</div>
           <h1>{ticket.title}</h1>
           <div className="detail-badges"><span className="servicenow-status">ServiceNow · {ticket.servicenow_status}</span><span className={statusClass(ticket.l2_monitoring_status)}>L2 · {STATUS_LABELS[ticket.l2_monitoring_status]}</span><span className={priorityClass(ticket.priority)}>{ticket.priority}</span><span className="severity-badge">Severity {ticket.severity}</span></div>
         </div>
-        <button className="button button-secondary" onClick={onBack}>Tutti i ticket</button>
+        <button className="button button-secondary" onClick={onBack}>{readOnly ? "Storico ticket chiusi" : "Tutti i ticket"}</button>
       </div>
 
+      {readOnly && (
+        <div className="closed-ticket-banner" role="status">
+          <strong>TICKET CHIUSO</strong>
+          <span>Data di chiusura: {formatDate(ticket.closed_at)}</span>
+          <span>Dettaglio in sola lettura · timeline e verifiche complete</span>
+        </div>
+      )}
       {ticket.l2_monitoring_status === "awaiting_l2_verification" && <div className="verification-banner"><strong>Soluzione dichiarata: serve la verifica L2.</strong><span>Il ticket non può essere chiuso senza un esito OK documentato.</span></div>}
 
       <div className="detail-layout">
@@ -1058,7 +1267,7 @@ export function TicketDetailView({
               <Info label="Assegnatario L2" value={ticket.l2_assignee} />
               <Info label="Severity" value={ticket.severity} />
             </div>
-            {transitions.length > 0 && (
+            {!readOnly && transitions.length > 0 && (
               <div className="transition-list transition-list-inline" aria-label="Azioni workflow L2">
                 {transitions.map((status) => (
                   <button key={status} className={status === "closed" ? "transition-button close-transition" : "transition-button"} onClick={() => onTransition(status)}>
@@ -1067,21 +1276,32 @@ export function TicketDetailView({
                 ))}
               </div>
             )}
-            <p className="workflow-note">La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK.</p>
+            {!readOnly && <p className="workflow-note">La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK.</p>}
           </section>
 
           <section className="content-card">
             <div className="card-title"><div><span className="card-kicker">C · PROSSIMO PASSO OPERATIVO</span><h2>Prossimo passo operativo</h2></div></div>
-            <p className="field-intro">Cosa deve succedere adesso per far avanzare il ticket?</p>
-            <form className="form-grid compact-form" onSubmit={onSaveNextAction}>
-              <Field label="Gruppo L3" name="l3_group" defaultValue={ticket.l3_group ?? ""} />
-              <Field label="ID Azure DevOps" name="ado_id" defaultValue={ticket.ado_id ?? ""} />
-              <Field label="Release / hotfix" name="release" defaultValue={ticket.release ?? ""} />
-              <label className="field field-wide">Azione<textarea name="next_action" rows={2} defaultValue={ticket.next_action ?? ""} placeholder="Descrivi il prossimo passo operativo" /></label>
-              <Field label="Responsabile" name="next_action_owner" defaultValue={ticket.next_action_owner ?? ""} />
-              <label className="field">Prossima verifica<input type="datetime-local" name="next_check_at" defaultValue={ticket.next_check_at ? dateTimeLocal(ticket.next_check_at) : ""} /></label>
-              <div className="form-actions"><button className="button button-secondary" type="submit">Salva pianificazione</button></div>
-            </form>
+            {readOnly ? (
+              <div className="info-grid">
+                <Info label="Prossimo passo operativo disponibile" value={ticket.next_action?.trim() || "Non disponibile"} />
+                <Info label="Responsabile" value={ticket.next_action_owner?.trim() || "Non disponibile"} />
+                <Info label="Ultima verifica pianificata" value={formatDate(ticket.next_check_at)} />
+                <Info label="Gruppo / riferimento L3" value={[ticket.l3_group, ticket.ado_id, ticket.release].filter(Boolean).join(" · ") || "Non disponibile"} />
+              </div>
+            ) : (
+              <>
+                <p className="field-intro">Cosa deve succedere adesso per far avanzare il ticket?</p>
+                <form className="form-grid compact-form" onSubmit={onSaveNextAction}>
+                  <Field label="Gruppo L3" name="l3_group" defaultValue={ticket.l3_group ?? ""} />
+                  <Field label="ID Azure DevOps" name="ado_id" defaultValue={ticket.ado_id ?? ""} />
+                  <Field label="Release / hotfix" name="release" defaultValue={ticket.release ?? ""} />
+                  <label className="field field-wide">Azione<textarea name="next_action" rows={2} defaultValue={ticket.next_action ?? ""} placeholder="Descrivi il prossimo passo operativo" /></label>
+                  <Field label="Responsabile" name="next_action_owner" defaultValue={ticket.next_action_owner ?? ""} />
+                  <label className="field">Prossima verifica<input type="datetime-local" name="next_check_at" defaultValue={ticket.next_check_at ? dateTimeLocal(ticket.next_check_at) : ""} /></label>
+                  <div className="form-actions"><button className="button button-secondary" type="submit">Salva pianificazione</button></div>
+                </form>
+              </>
+            )}
           </section>
 
           <section className="content-card verification-card">
@@ -1103,13 +1323,13 @@ export function TicketDetailView({
                   </div>
                 </form>
               </>
-            ) : <p className="muted-copy">La registrazione è disponibile quando il ticket richiede una verifica L2.</p>}
+            ) : <p className="muted-copy">{readOnly ? "Storico in sola lettura: tutte le verifiche restano consultabili." : "La registrazione è disponibile quando il ticket richiede una verifica L2."}</p>}
             <h3 className="verification-history-title">Verifiche registrate</h3>
-            {ticket.verifications.length === 0 ? <p className="muted-copy">Nessuna verifica registrata.</p> : (
+            {orderedVerifications.length === 0 ? <p className="muted-copy">Nessuna verifica registrata.</p> : (
               <div className="verification-list">
-                {ticket.verifications.map((verification) => (
+                {orderedVerifications.map((verification, index) => (
                   <div className="verification-entry" key={verification.id}>
-                    <div className="verification-entry-top"><b>{verification.verification_type}</b><span className={verification.outcome === "OK" ? "outcome ok" : "outcome ko"}>{verification.outcome}</span></div>
+                    <div className="verification-entry-top"><b>Verifica #{index + 1} · {verification.verification_type}</b><span className={verification.outcome === "OK" ? "outcome ok" : "outcome ko"}>{verification.outcome}</span></div>
                     <small>{formatDate(verification.verified_at)} · {verification.environment}</small>
                     <p>{verification.notes}</p>
                     {verification.evidence && <a href={verification.evidence.startsWith("http") ? verification.evidence : undefined} target="_blank" rel="noreferrer">{verification.evidence}</a>}
@@ -1138,7 +1358,7 @@ export function TicketDetailView({
 
         <aside className="detail-aside">
           <section className="content-card monitoring-card" aria-labelledby="ticket-monitoring-title">
-            <div className="card-title"><div><span className="card-kicker">D · CONTROL TOWER</span><h2 id="ticket-monitoring-title">Monitoraggio</h2></div><span className="demo-label">SLA DEMO</span></div>
+            <div className="card-title"><div><span className="card-kicker">D · {readOnly ? "MONITORAGGIO FINALE" : "CONTROL TOWER"}</span><h2 id="ticket-monitoring-title">{readOnly ? "Monitoraggio finale" : "Monitoraggio"}</h2></div><span className="demo-label">SLA DEMO</span></div>
             <div className="monitoring-score">
               <span>Priorità operativa interna</span>
               <strong>{ticket.operational_attention_score}</strong>
@@ -1157,7 +1377,8 @@ export function TicketDetailView({
                     : ticket.sla_metrics.at_risk ? "A rischio" : "Nei tempi"}
               />
               <Info label="Stato L2 da" value={`${formatElapsed(ticket.status_since)} fa`} />
-              <Info label="Ultima attività" value={`${formatElapsed(ticket.last_activity_at)} fa`} />
+              <Info label={readOnly ? "Ultima situazione operativa" : "Ultima attività"}
+                value={readOnly ? formatDate(ticket.last_activity_at) : `${formatElapsed(ticket.last_activity_at)} fa`} />
               <Info label="Prossimo controllo" value={formatDate(ticket.next_check_at)} />
             </div>
             <div className="monitoring-attentions">
@@ -1169,7 +1390,7 @@ export function TicketDetailView({
           </section>
 
           <section className="content-card next-step-card" aria-labelledby="next-step-summary-title">
-            <div className="card-title"><div><span className="card-kicker">PROMEMORIA L2</span><h2 id="next-step-summary-title">Cosa succede adesso?</h2></div></div>
+            <div className="card-title"><div><span className="card-kicker">{readOnly ? "ULTIMA SITUAZIONE OPERATIVA DISPONIBILE" : "PROMEMORIA L2"}</span><h2 id="next-step-summary-title">{readOnly ? "Situazione L2 alla chiusura" : "Cosa succede adesso?"}</h2></div></div>
             <dl className="next-step-summary">
               <div><dt>Cosa</dt><dd>{ticket.next_action?.trim() || "Non definito"}</dd></div>
               <div><dt>Chi</dt><dd>{ticket.next_action_owner?.trim() || "Non assegnato"}</dd></div>

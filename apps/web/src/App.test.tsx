@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ConfigurationPage, Dashboard, TicketDetailView } from "./App";
+import { ConfigurationPage, Dashboard, TicketDetailView, TicketHistoryPage } from "./App";
 import { emptyOperationalFilters } from "./operationalQueue";
 import { demoOperationalSummary, makeMonitoredTicket } from "./operationalQueue.fixtures";
 
@@ -237,4 +237,132 @@ test("ticket detail summarizes missing next-step values with clear fallbacks", (
   assert.match(html, /Non assegnato/);
   assert.match(html, /Non pianificato/);
   assert.match(html, /Nessuna attenzione attiva/);
+});
+
+test("closed history page renders search, quick ranges, readable closed summaries, and an empty state", () => {
+  const ticket = {
+    id: 99,
+    number: "INC-DEMO-CLOSED-001",
+    title: "Liquidazione: timeout dopo invio pratica",
+    description: "Timeout dopo invio pratica.",
+    nova_module: "Liquidazione",
+    category: "Prestazioni",
+    subcategory: "Calcolo",
+    severity: "S2",
+    l2_assignee: "G. Ferri",
+    opened_at: "2026-11-01T09:00:00.000Z",
+    closed_at: "2026-11-05T12:00:00.000Z",
+    servicenow_status: "Closed",
+    l2_monitoring_status: "closed" as const,
+    l3_group: "NOVA L3 - Liquidazione",
+    ado_id: "NOVA-2041",
+    latest_verification_at: "2026-11-05T11:00:00.000Z",
+    latest_verification_outcome: "OK" as const,
+    latest_verification_notes: "Soluzione verificata.",
+  };
+  const html = renderToStaticMarkup(createElement(TicketHistoryPage, {
+    tickets: [ticket],
+    loading: false,
+    error: "",
+    onOpen: noop,
+  }));
+  assert.match(html, /Storico ticket chiusi/);
+  assert.match(html, /Ricerca testuale/);
+  assert.match(html, /Ultimi 7 giorni/);
+  assert.match(html, /Ultimi 30 giorni/);
+  assert.match(html, /Ultimi 90 giorni/);
+  assert.match(html, /Intervallo personalizzato/);
+  assert.match(html, /Azzera filtri/);
+  assert.match(html, /1 risultato/);
+  assert.match(html, /TICKET CHIUSO/);
+  assert.match(html, /Data chiusura/);
+  assert.match(html, /Esito ultima verifica/);
+  assert.match(html, /NOVA-2041/);
+
+  const empty = renderToStaticMarkup(createElement(TicketHistoryPage, {
+    tickets: [],
+    loading: false,
+    error: "",
+    onOpen: noop,
+  }));
+  assert.match(empty, /Non ci sono ticket chiusi nello storico/);
+});
+
+test("closed ticket detail is read-only and shows every verification in chronological order", () => {
+  const ticket = {
+    ...makeMonitoredTicket(2041),
+    l2_monitoring_status: "closed" as const,
+    closed_at: "2026-11-05T12:00:00.000Z",
+    next_action: "Attendere conferma della correzione",
+    events: [
+      {
+        id: 1,
+        ticket_id: 2041,
+        event_type: "transition",
+        from_l2_monitoring_status: "verification_ok" as const,
+        to_l2_monitoring_status: "closed" as const,
+        description: "Chiusura dopo esito positivo",
+        actor: "Operatore L2",
+        created_at: "2026-11-05T12:00:00.000Z",
+      },
+    ],
+    verifications: [
+      {
+        id: 3,
+        ticket_id: 2041,
+        verification_type: "Retest",
+        verified_at: "2026-11-05T11:00:00.000Z",
+        environment: "Collaudo",
+        executor: "A. Rossi",
+        outcome: "OK" as const,
+        notes: "Soluzione verificata.",
+        evidence: null,
+        user_confirmed: false,
+      },
+      {
+        id: 2,
+        ticket_id: 2041,
+        verification_type: "Retest",
+        verified_at: "2026-11-04T11:00:00.000Z",
+        environment: "Collaudo",
+        executor: "A. Rossi",
+        outcome: "KO" as const,
+        notes: "Problema ancora presente.",
+        evidence: null,
+        user_confirmed: false,
+      },
+      {
+        id: 1,
+        ticket_id: 2041,
+        verification_type: "Retest",
+        verified_at: "2026-11-03T11:00:00.000Z",
+        environment: "Collaudo",
+        executor: "A. Rossi",
+        outcome: "KO" as const,
+        notes: "Retest dopo seconda correzione.",
+        evidence: null,
+        user_confirmed: false,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(TicketDetailView, {
+    ticket,
+    onBack: noop,
+    onTransition: noop,
+    onSaveNextAction: noop,
+    onVerification: noop,
+  }));
+  assert.match(html, /TICKET CHIUSO/);
+  assert.match(html, /05\/11\/26/);
+  assert.match(html, /scompare|sola lettura/i);
+  assert.match(html, /Monitoraggio finale/);
+  assert.match(html, /Situazione L2 alla chiusura/);
+  assert.match(html, /Verifica #1/);
+  assert.match(html, /Verifica #2/);
+  assert.match(html, /Verifica #3/);
+  assert.ok(html.indexOf("Verifica #1") < html.indexOf("Verifica #2"));
+  assert.ok(html.indexOf("Verifica #2") < html.indexOf("Verifica #3"));
+  assert.ok(html.indexOf("Problema ancora presente") < html.indexOf("Soluzione verificata."));
+  assert.match(html, /Chiusura dopo esito positivo/);
+  assert.doesNotMatch(html, /Salva pianificazione|Registra KO|Registra OK|name="next_action"|name="verified_at"/);
 });

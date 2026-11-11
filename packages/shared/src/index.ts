@@ -114,6 +114,27 @@ export interface Ticket {
   updated_at: string;
 }
 
+export interface ClosedTicketHistoryEntry {
+  id: number;
+  number: string;
+  title: string;
+  description: string;
+  nova_module: string;
+  category: string;
+  subcategory: string;
+  severity: string;
+  l2_assignee: string;
+  opened_at: string;
+  closed_at: string | null;
+  servicenow_status: string;
+  l2_monitoring_status: TicketStatus;
+  l3_group: string | null;
+  ado_id: string | null;
+  latest_verification_at: string | null;
+  latest_verification_outcome: VerificationOutcome | null;
+  latest_verification_notes: string | null;
+}
+
 export interface MonitoredTicket extends Ticket {
   monitoring_flags: MonitoringFlags;
   sla_metrics: SlaMetrics;

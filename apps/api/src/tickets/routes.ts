@@ -123,6 +123,9 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
     if (!currentTicket) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
+    if (currentTicket.l2_monitoring_status === "closed") {
+      return res.status(409).json({ error: "Il ticket è chiuso e non può essere modificato." });
+    }
     const input = editableTicket.parse(req.body);
     const entries = Object.entries(input).filter(([, value]) => value !== undefined);
     if (!entries.length) return res.status(400).json({ error: "Nessun campo da aggiornare." });
