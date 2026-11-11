@@ -9,7 +9,6 @@ import {
   type OperationalConfiguration,
   type OperationalConfigurationEvent,
   type OperationalSummary,
-  type NextActionStatus,
   type Ticket,
   type TicketEvent,
   type TicketStatus,
@@ -95,13 +94,6 @@ function dateTimeLocal(value: string | Date): string {
   date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
   return date.toISOString().slice(0, 16);
 }
-
-const actionStatusLabels: Record<NextActionStatus, string> = {
-  regular: "Azione regolare",
-  overdue: "Azione scaduta",
-  missing: "Azione mancante",
-  incomplete: "Pianificazione incompleta",
-};
 
 function eventLabel(event: TicketEvent): string {
   if (event.to_l2_monitoring_status) return STATUS_LABELS[event.to_l2_monitoring_status];
@@ -1030,55 +1022,22 @@ export function TicketDetailView({
             <div className="info-grid">
               <Info label="Assegnatario L2" value={ticket.l2_assignee} />
               <Info label="Severity" value={ticket.severity} />
-              <Info label="Tempo nello stato corrente" value={`${formatElapsed(ticket.status_since)} · dal ${formatDate(ticket.status_since)}`} />
-              <Info label="Tempo dall'ultima attività" value={`${formatElapsed(ticket.last_activity_at)} · ${formatDate(ticket.last_activity_at)}`} />
             </div>
+            {transitions.length > 0 && (
+              <div className="transition-list transition-list-inline" aria-label="Azioni workflow L2">
+                {transitions.map((status) => (
+                  <button key={status} className={status === "closed" ? "transition-button close-transition" : "transition-button"} onClick={() => onTransition(status)}>
+                    <span>{STATUS_LABELS[status]}</span><b>→</b>
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="workflow-note">La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK.</p>
           </section>
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">C · PIANIFICAZIONE L2</span><h2>Prossimo passo operativo</h2></div></div>
-            <div className="ux-guide next-step-guide">
-              <p>Indica cosa deve accadere adesso per far avanzare il ticket, chi ne è responsabile e quando L2 dovrà ricontrollarlo.</p>
-              <div className="operational-questions" aria-label="Domande per definire il prossimo passo">
-                <strong>COSA deve succedere?</strong>
-                <strong>CHI deve occuparsene?</strong>
-                <strong>QUANDO L2 deve ricontrollare?</strong>
-              </div>
-              <div className="step-verification-contrast" aria-label="Differenza tra prossimo passo e verifica">
-                <div><strong>C · Prossimo passo operativo</strong><span>“Cosa dobbiamo fare adesso?”</span></div>
-                <div><strong>E · Verifica della soluzione</strong><span>“La soluzione ha funzionato davvero?”</span></div>
-              </div>
-              <div className="next-step-examples">
-                <strong>Esempi di prossimo passo:</strong>
-                <ul>
-                  <li>Attendere analisi tecnica L3</li>
-                  <li>Richiedere evidenze all'utente</li>
-                  <li>Verificare dati applicativi</li>
-                  <li>Sollecitare risposta L3</li>
-                  <li>Eseguire retest della correzione</li>
-                </ul>
-              </div>
-              <p className="guidance-note">Il Prossimo passo operativo deve essere aggiornato ogni volta che cambia ciò che deve succedere per far avanzare il ticket.</p>
-              <details className="informative-example">
-                <summary>Esempio informativo (non viene salvato)</summary>
-                <dl>
-                  <div><dt>Prossimo passo</dt><dd>Attendere esito analisi tecnica L3</dd></div>
-                  <div><dt>Responsabile</dt><dd>Team L3</dd></div>
-                  <div><dt>Ricontrollare entro</dt><dd>12/11/2026 14:00</dd></div>
-                </dl>
-              </details>
-            </div>
-            <div className={`next-action-summary action-${ticket.next_action_status}`} role="status">
-              <div className="next-action-summary-top">
-                <span>STATO DELL'AZIONE</span>
-                <strong className={`action-status-badge action-badge-${ticket.next_action_status}`}>{actionStatusLabels[ticket.next_action_status]}</strong>
-              </div>
-              <p>{ticket.next_action?.trim() || "Nessuna attività pianificata."}</p>
-              <div className="info-grid next-action-info">
-                <Info label="Responsabile" value={ticket.next_action_owner ?? "Non assegnato"} />
-                <Info label="Scadenza / prossimo controllo" value={formatDate(ticket.next_check_at)} />
-              </div>
-            </div>
+            <div className="card-title"><div><span className="card-kicker">C · PROSSIMO PASSO OPERATIVO</span><h2>Prossimo passo operativo</h2></div></div>
+            <p className="field-intro">Cosa deve succedere adesso per far avanzare il ticket?</p>
             <form className="form-grid compact-form" onSubmit={onSaveNextAction}>
               <Field label="Gruppo L3" name="l3_group" defaultValue={ticket.l3_group ?? ""} />
               <Field label="ID Azure DevOps" name="ado_id" defaultValue={ticket.ado_id ?? ""} />
@@ -1090,46 +1049,41 @@ export function TicketDetailView({
             </form>
           </section>
 
-          <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">D · SLA DEMO E MONITORAGGIO</span><h2>Indicatori forniti dal backend</h2></div><span className="demo-label">DEMO</span></div>
-            <div className="info-grid">
-              <Info label="Modalità SLA" value="DEMO · non ufficiale" />
-              <Info label="Severity / livello SLA" value={ticket.sla_metrics.level ?? "Non configurato"} />
-              <Info label="SLA consumato" value={ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}%`} />
-              <Info label="Scadenza SLA DEMO" value={formatDate(ticket.sla_metrics.due_at)} />
-              <Info label="Tempo SLA residuo" value={ticket.sla_metrics.remaining_hours === null ? "—" : `${Math.max(0, ticket.sla_metrics.remaining_hours).toFixed(1)} ore`} />
-              <Info label="Priorità operativa interna" value={String(ticket.operational_attention_score)} />
-            </div>
-            <div className="attention-reasons detail-reasons">
-              <strong>Richiede attenzione perché:</strong>
-              {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
-            </div>
-            <div className="monitoring-flag-list">
-              {MONITORING_FLAGS.filter((flag) => ticket.monitoring_flags[flag]).map((flag) => (
-                <span key={flag} className={`monitoring-flag flag-${flag}`}>{monitoringFlagLabels[flag]}</span>
-              ))}
-            </div>
+          <section className="content-card verification-card">
+            <div className="card-title"><div><span className="card-kicker">E · VERIFICA DELLA SOLUZIONE</span><h2>Verifica della soluzione</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
+            {canVerify ? (
+              <>
+                <p className="field-intro">Registra qui l'esito della verifica della soluzione.</p>
+                <form className="form-grid compact-form" onSubmit={onVerification}>
+                  <Field label="Tipo verifica" name="verification_type" required defaultValue="Retest funzionale" />
+                  <label className="field">Data e ora<input type="datetime-local" name="verified_at" defaultValue={dateTimeLocal(new Date())} required /></label>
+                  <Field label="Ambiente" name="environment" required defaultValue={ticket.environment} />
+                  <Field label="Esecutore" name="executor" required defaultValue={ticket.l2_assignee} />
+                  <label className="field field-wide">Note di verifica<textarea name="notes" rows={3} required placeholder="Descrivi i controlli eseguiti e il risultato osservato" /></label>
+                  <label className="field field-wide">Evidenze (URL o riferimento)<input name="evidence" placeholder="Es. test case, log o riferimento documentale" /></label>
+                  <label className="checkbox-field field-wide"><input type="checkbox" name="user_confirmed" /> Conferma utente ricevuta</label>
+                  <div className="form-actions verification-actions">
+                    <button className="button button-danger" type="submit" name="outcome" value="KO">Registra KO</button>
+                    <button className="button button-success" type="submit" name="outcome" value="OK">Registra OK</button>
+                  </div>
+                </form>
+              </>
+            ) : <p className="muted-copy">La registrazione è disponibile quando il ticket richiede una verifica L2.</p>}
+            <h3 className="verification-history-title">Verifiche registrate</h3>
+            {ticket.verifications.length === 0 ? <p className="muted-copy">Nessuna verifica registrata.</p> : (
+              <div className="verification-list">
+                {ticket.verifications.map((verification) => (
+                  <div className="verification-entry" key={verification.id}>
+                    <div className="verification-entry-top"><b>{verification.verification_type}</b><span className={verification.outcome === "OK" ? "outcome ok" : "outcome ko"}>{verification.outcome}</span></div>
+                    <small>{formatDate(verification.verified_at)} · {verification.environment}</small>
+                    <p>{verification.notes}</p>
+                    {verification.evidence && <a href={verification.evidence.startsWith("http") ? verification.evidence : undefined} target="_blank" rel="noreferrer">{verification.evidence}</a>}
+                    {verification.user_confirmed && <small className="user-confirmed">✓ Conferma utente</small>}
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
-
-          {canVerify && (
-            <section className="content-card verification-card">
-              <div className="card-title"><div><span className="card-kicker">E · VERIFICA DELLA SOLUZIONE</span><h2>Registra verifica</h2></div></div>
-              <p className="muted-copy">Usa questa sezione per registrare l'esito del retest o del controllo della soluzione disponibile.</p>
-              <form className="form-grid compact-form" onSubmit={onVerification}>
-                <Field label="Tipo verifica" name="verification_type" required defaultValue="Retest funzionale" />
-                <label className="field">Data e ora<input type="datetime-local" name="verified_at" defaultValue={dateTimeLocal(new Date())} required /></label>
-                <Field label="Ambiente" name="environment" required defaultValue={ticket.environment} />
-                <Field label="Esecutore" name="executor" required defaultValue={ticket.l2_assignee} />
-                <label className="field field-wide">Note di verifica<textarea name="notes" rows={3} required placeholder="Descrivi i controlli eseguiti e il risultato osservato" /></label>
-                <label className="field field-wide">Evidenze (URL o riferimento)<input name="evidence" placeholder="Es. test case, log o riferimento documentale" /></label>
-                <label className="checkbox-field field-wide"><input type="checkbox" name="user_confirmed" /> Conferma utente ricevuta</label>
-                <div className="form-actions verification-actions">
-                  <button className="button button-danger" type="submit" name="outcome" value="KO">Registra KO</button>
-                  <button className="button button-success" type="submit" name="outcome" value="OK">Registra OK</button>
-                </div>
-              </form>
-            </section>
-          )}
 
           <section className="content-card">
             <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
@@ -1148,66 +1102,44 @@ export function TicketDetailView({
         </div>
 
         <aside className="detail-aside">
-          <section className="content-card action-card">
-            <span className="card-kicker">WORKFLOW</span><h2>Prossimo passaggio</h2>
-            {transitions.length ? (
-              <div className="transition-list">
-                {transitions.map((status) => (
-                  <button key={status} className={status === "closed" ? "transition-button close-transition" : "transition-button"} onClick={() => onTransition(status)}>
-                    <span>{STATUS_LABELS[status]}</span><b>→</b>
-                  </button>
-                ))}
-              </div>
-            ) : <p className="muted-copy">{ticket.l2_monitoring_status === "closed" ? "Ticket chiuso." : "Registra l'esito della verifica per proseguire."}</p>}
-            <p className="workflow-note">La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK.</p>
+          <section className="content-card monitoring-card" aria-labelledby="ticket-monitoring-title">
+            <div className="card-title"><div><span className="card-kicker">D · CONTROL TOWER</span><h2 id="ticket-monitoring-title">Monitoraggio</h2></div><span className="demo-label">SLA DEMO</span></div>
+            <div className="monitoring-score">
+              <span>Priorità operativa interna</span>
+              <strong>{ticket.operational_attention_score}</strong>
+            </div>
+            <div className="monitoring-details">
+              <Info
+                label="SLA DEMO consumato"
+                value={ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${ticket.sla_metrics.consumed_percent}%`}
+              />
+              <Info
+                label="Stato SLA DEMO"
+                value={!ticket.sla_metrics.configured
+                  ? "Non configurato"
+                  : ticket.sla_metrics.breached
+                    ? "Superato"
+                    : ticket.sla_metrics.at_risk ? "A rischio" : "Nei tempi"}
+              />
+              <Info label="Stato L2 da" value={`${formatElapsed(ticket.status_since)} fa`} />
+              <Info label="Ultima attività" value={`${formatElapsed(ticket.last_activity_at)} fa`} />
+              <Info label="Prossimo controllo" value={formatDate(ticket.next_check_at)} />
+            </div>
+            <div className="monitoring-attentions">
+              <h3>Attenzioni</h3>
+              {ticket.attention_reasons.length
+                ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                : <p>Nessuna attenzione attiva.</p>}
+            </div>
           </section>
 
-          <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">E · VERIFICA DELLA SOLUZIONE</span><h2>Verifica della soluzione</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
-            <div className="ux-guide verification-guide">
-              <p>Utilizza questa sezione quando è disponibile una soluzione, fix, configurazione o intervento che L2 deve verificare.</p>
-              <p className="verification-caveat">Una soluzione dichiarata completata da L3 non equivale automaticamente a un ticket verificato.</p>
-              <ol className="verification-sequence" aria-label="Sequenza di verifica della soluzione">
-                <li>Soluzione disponibile <span aria-hidden="true">→</span></li>
-                <li>In attesa verifica L2 <span aria-hidden="true">→</span></li>
-                <li>Retest / controllo <span aria-hidden="true">→</span></li>
-                <li>Esito OK oppure KO</li>
-              </ol>
-              <p>Usa questa sezione per registrare:</p>
-              <ul className="verification-checklist">
-                <li>tipo di verifica</li>
-                <li>ambiente</li>
-                <li>data della verifica</li>
-                <li>esito OK/KO</li>
-                <li>note</li>
-                <li>evidenze</li>
-                <li>eventuale conferma dell'utente</li>
-              </ul>
-              <details className="workflow-scenarios">
-                <summary>Come coordinare il prossimo passo con la verifica</summary>
-                <ol>
-                  <li><strong>L3 sta analizzando:</strong> C — Attendere analisi tecnica L3. E — Non ancora necessario.</li>
-                  <li><strong>L3 applica la correzione:</strong> C — Eseguire retest della correzione. E — Registrare la verifica.</li>
-                  <li><strong>Retest KO:</strong> E — Registra Verifica KO. C — Trasmettere esito KO a L3 / attendere nuova correzione.</li>
-                  <li><strong>Nuova correzione disponibile:</strong> C — Eseguire nuovo retest. E — Registrare una nuova verifica.</li>
-                  <li><strong>Retest OK:</strong> E — Registra Verifica OK. La chiusura resta consentita solo dopo la verifica OK documentata.</li>
-                </ol>
-              </details>
-            </div>
-            <h3 className="verification-history-title">Verifiche registrate</h3>
-            {ticket.verifications.length === 0 ? <p className="muted-copy">Nessuna verifica ancora registrata.</p> : (
-              <div className="verification-list">
-                {ticket.verifications.map((verification) => (
-                  <div className="verification-entry" key={verification.id}>
-                    <div className="verification-entry-top"><b>{verification.verification_type}</b><span className={verification.outcome === "OK" ? "outcome ok" : "outcome ko"}>{verification.outcome}</span></div>
-                    <small>{formatDate(verification.verified_at)} · {verification.environment}</small>
-                    <p>{verification.notes}</p>
-                    {verification.evidence && <a href={verification.evidence.startsWith("http") ? verification.evidence : undefined} target="_blank" rel="noreferrer">{verification.evidence}</a>}
-                    {verification.user_confirmed && <small className="user-confirmed">✓ Conferma utente</small>}
-                  </div>
-                ))}
-              </div>
-            )}
+          <section className="content-card next-step-card" aria-labelledby="next-step-summary-title">
+            <div className="card-title"><div><span className="card-kicker">PROMEMORIA L2</span><h2 id="next-step-summary-title">Cosa succede adesso?</h2></div></div>
+            <dl className="next-step-summary">
+              <div><dt>Cosa</dt><dd>{ticket.next_action?.trim() || "Non definito"}</dd></div>
+              <div><dt>Chi</dt><dd>{ticket.next_action_owner?.trim() || "Non assegnato"}</dd></div>
+              <div><dt>Quando ricontrollare</dt><dd>{ticket.next_check_at ? formatDate(ticket.next_check_at) : "Non pianificato"}</dd></div>
+            </dl>
           </section>
         </aside>
       </div>

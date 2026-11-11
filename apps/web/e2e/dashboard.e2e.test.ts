@@ -110,6 +110,8 @@ test("L2 operator completes the dashboard-to-close workflow in the browser", asy
     await page.locator('input[name="next_check_at"]').fill(localDateTimeInRome(Date.now() + 60 * 60 * 1000));
     await page.getByRole("button", { name: "Salva pianificazione" }).click();
     await page.getByText("Prossima azione modificata", { exact: true }).waitFor();
+    await page.locator(".next-step-card").getByText("Eseguire retest end-to-end NOVA", { exact: true }).waitFor();
+    await page.locator(".next-step-card").getByText("Agostino Di Meglio", { exact: true }).waitFor();
 
     await page.getByRole("button", { name: /In attesa verifica L2/ }).click();
     await page.getByRole("button", { name: /Retest pianificato/ }).click();
@@ -141,25 +143,55 @@ test("L2 operator completes the dashboard-to-close workflow in the browser", asy
   }
 }, { timeout: 90_000 });
 
-test("dashboard fits supported desktop and tablet viewport widths", async () => {
+test("dashboard and ticket detail fit supported desktop and tablet viewports", async () => {
   assert.ok(browser);
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   try {
     await page.goto(webBaseUrl, { waitUntil: "networkidle" });
-    for (const width of [768, 1366, 1920]) {
-      await page.setViewportSize({ width, height: 768 });
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 1366, height: 768 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
       await page.getByRole("heading", { name: "Le mie attività di oggi" }).waitFor();
       const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-      assert.ok(documentWidth <= width, `unexpected horizontal overflow at ${width}px: ${documentWidth}px`);
+      assert.ok(documentWidth <= viewport.width, `unexpected dashboard overflow at ${viewport.width}px`);
     }
-    await page.setViewportSize({ width: 768, height: 768 });
+    await page.setViewportSize({ width: 768, height: 1024 });
     await page.getByRole("button", { name: "Tutta la coda" }).click();
     const ticketCard = page.locator(".operational-ticket").filter({ hasText: "INC1004836" });
     await ticketCard.getByRole("button", { name: "Apri dettaglio INC1004836" }).click();
-    await page.locator(".next-step-guide").getByText("Cosa dobbiamo fare adesso?").waitFor();
-    await page.locator(".verification-guide").getByText("Una soluzione dichiarata completata da L3 non equivale automaticamente a un ticket verificato.").waitFor();
-    const detailWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-    assert.ok(detailWidth <= 768, `unexpected ticket detail overflow at 768px: ${detailWidth}px`);
+    await page.getByRole("heading", { name: "Monitoraggio" }).waitFor();
+    await page.getByRole("heading", { name: "Cosa succede adesso?" }).waitFor();
+
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 1366, height: 768 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const layout = await page.evaluate(() => {
+        const main = document.querySelector(".detail-main")!.getBoundingClientRect();
+        const aside = document.querySelector(".detail-aside")!;
+        return {
+          documentWidth: document.documentElement.scrollWidth,
+          mainBottom: main.bottom,
+          asideTop: aside.getBoundingClientRect().top,
+          asidePosition: getComputedStyle(aside).position,
+        };
+      });
+      assert.ok(layout.documentWidth <= viewport.width, `unexpected detail overflow at ${viewport.width}px`);
+      if (viewport.width > 1100) {
+        assert.equal(layout.asidePosition, "sticky");
+      } else {
+        assert.equal(layout.asidePosition, "static");
+        assert.ok(layout.asideTop >= layout.mainBottom, "tablet right rail should follow the main column");
+      }
+    }
+
+    await page.setViewportSize({ width: 1366, height: 600 });
+    assert.equal(await page.locator(".detail-aside").evaluate((element) => getComputedStyle(element).position), "static");
   } finally {
     await page.close();
   }
