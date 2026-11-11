@@ -155,6 +155,12 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
     ]) {
       await page.setViewportSize(viewport);
       await page.getByRole("heading", { name: "Le mie attività di oggi" }).waitFor();
+      assert.equal(await page.locator(".metric-category").count(), 4);
+      assert.equal(await page.getByRole("heading", { name: "Attività L2" }).count(), 1);
+      const metricColumns = await page.locator(".metric-category-immediate .metric-grid").evaluate((grid) =>
+        getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length,
+      );
+      assert.equal(metricColumns, viewport.width > 1100 ? 5 : viewport.width > 800 ? 3 : 2);
       const documentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       assert.ok(documentWidth <= viewport.width, `unexpected dashboard overflow at ${viewport.width}px`);
     }

@@ -46,6 +46,37 @@ test("dashboard renders backend KPI labels, DEMO warning and attention reasons",
   assert.match(html, /Priorità operativa interna/);
 });
 
+test("dashboard groups every operational indicator and keeps backend values including zeroes", () => {
+  const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps()));
+  const groupTitles = [...html.matchAll(/<h3 id="metric-group-[^"]+">([^<]+)<\/h3>/g)].map(([, title]) => title);
+  assert.deepEqual(groupTitles, ["Perimetro", "Attenzione immediata", "Attività L2", "Monitoraggio"]);
+
+  const groupMarkup = (key: string) => {
+    const start = html.indexOf(`class="metric-category metric-category-${key}"`);
+    assert.notEqual(start, -1, `missing ${key} indicator group`);
+    const next = html.indexOf('class="metric-category metric-category-', start + 1);
+    return html.slice(start, next === -1 ? undefined : next);
+  };
+  const perimeter = groupMarkup("perimeter");
+  const immediate = groupMarkup("immediate");
+  const l2 = groupMarkup("l2");
+  const monitoring = groupMarkup("monitoring");
+
+  assert.match(perimeter, /Ticket aperti L2[\s\S]*?<strong class="metric-value">1<\/strong>/);
+  for (const label of ["SLA DEMO superati", "SLA DEMO a rischio", "Verifiche KO", "Azioni scadute", "Retest scaduti"]) {
+    assert.ok(immediate.includes(label), `missing immediate-attention indicator: ${label}`);
+  }
+  for (const label of ["In attesa verifica L2", "Retest oggi", "Senza prossima azione", "Pianificazione incompleta", "Promemoria controllo"]) {
+    assert.ok(l2.includes(label), `missing L2-activity indicator: ${label}`);
+  }
+  for (const label of ["In attesa L3", "Ticket inattivi"]) {
+    assert.ok(monitoring.includes(label), `missing monitoring indicator: ${label}`);
+  }
+  assert.match(l2, /In attesa verifica L2[\s\S]*?<strong class="metric-value">1<\/strong>/);
+  assert.match(immediate, /metric-card-zero/);
+  assert.match(immediate, /Nessuna verifica KO/);
+});
+
 test("dashboard exposes loading, API error and understandable empty states", () => {
   const loadingHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     loading: true,

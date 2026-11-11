@@ -680,19 +680,44 @@ export function Dashboard({
   onOpen: (id: number) => void;
   onAllTickets: () => void;
 }) {
-  const metrics = useMemo(() => [
-    { label: "Ticket aperti L2", value: summary?.open_l2, style: "blue", hint: "Totale non chiusi" },
-    { label: "Azioni scadute", value: summary?.action_overdue, style: "orange", hint: "Prossimo controllo superato" },
-    { label: "Senza prossima azione", value: summary?.action_missing, style: "gray", hint: "Richiedono pianificazione" },
-    { label: "In attesa L3", value: summary?.waiting_l3, style: "violet", hint: "Risposta o rilascio" },
-    { label: "In attesa verifica L2", value: summary?.waiting_l2_verification, style: "blue", hint: "Soluzione da validare" },
-    { label: "Retest oggi", value: summary?.retest_due_today, style: "blue", hint: "Pianificati per oggi" },
-    { label: "Retest scaduti", value: summary?.retest_overdue, style: "red", hint: "Promemoria operativo L2" },
-    { label: "Promemoria controllo", value: summary?.next_check_reminder, style: "teal", hint: `Anticipo: ${summary?.configuration.next_check_reminder_hours ?? "—"}h` },
-    { label: "Verifiche KO", value: summary?.verification_failed, style: "red", hint: "Da rilavorare" },
-    { label: "Ticket inattivi", value: summary?.inactive_ticket, style: "violet", hint: `Soglia: ${summary?.configuration.inactive_after_hours ?? "—"}h` },
-    { label: "SLA DEMO a rischio", value: summary?.sla_demo_at_risk, style: "orange", hint: "Soglie dimostrative" },
-    { label: "SLA DEMO superati", value: summary?.sla_demo_breached, style: "red", hint: "Soglie dimostrative" },
+  const metricGroups = useMemo(() => [
+    {
+      key: "perimeter",
+      title: "Perimetro",
+      metrics: [
+        { label: "Ticket aperti L2", value: summary?.open_l2, style: "gray", hint: "Totale non chiusi", zeroHint: "Nessun ticket aperto" },
+      ],
+    },
+    {
+      key: "immediate",
+      title: "Attenzione immediata",
+      metrics: [
+        { label: "SLA DEMO superati", value: summary?.sla_demo_breached, style: "red", hint: "Richiedono attenzione", zeroHint: "Nessuno SLA DEMO superato" },
+        { label: "SLA DEMO a rischio", value: summary?.sla_demo_at_risk, style: "orange", hint: "Richiedono attenzione", zeroHint: "Nessuno SLA DEMO a rischio" },
+        { label: "Verifiche KO", value: summary?.verification_failed, style: "red", hint: "Da rilavorare", zeroHint: "Nessuna verifica KO" },
+        { label: "Azioni scadute", value: summary?.action_overdue, style: "orange", hint: "Prossimo controllo superato", zeroHint: "Nessuna azione scaduta" },
+        { label: "Retest scaduti", value: summary?.retest_overdue, style: "orange", hint: "Richiedono attenzione", zeroHint: "Nessun retest scaduto" },
+      ],
+    },
+    {
+      key: "l2",
+      title: "Attività L2",
+      metrics: [
+        { label: "In attesa verifica L2", value: summary?.waiting_l2_verification, style: "blue", hint: "Soluzione da validare", zeroHint: "Nessuna verifica L2 in attesa" },
+        { label: "Retest oggi", value: summary?.retest_due_today, style: "blue", hint: "Pianificati per oggi", zeroHint: "Nessun retest previsto oggi" },
+        { label: "Senza prossima azione", value: summary?.action_missing, style: "blue", hint: "Richiedono pianificazione", zeroHint: "Tutti i ticket hanno un'azione" },
+        { label: "Pianificazione incompleta", value: summary?.planning_incomplete, style: "blue", hint: "Completare i dati operativi", zeroHint: "Pianificazione completa" },
+        { label: "Promemoria controllo", value: summary?.next_check_reminder, style: "blue", hint: `Anticipo: ${summary?.configuration.next_check_reminder_hours ?? "—"}h`, zeroHint: "Nessun promemoria dovuto" },
+      ],
+    },
+    {
+      key: "monitoring",
+      title: "Monitoraggio",
+      metrics: [
+        { label: "In attesa L3", value: summary?.waiting_l3, style: "violet", hint: "Risposta o rilascio", zeroHint: "Nessun ticket in attesa L3" },
+        { label: "Ticket inattivi", value: summary?.inactive_ticket, style: "violet", hint: `Soglia: ${summary?.configuration.inactive_after_hours ?? "—"}h`, zeroHint: "Nessun ticket inattivo" },
+      ],
+    },
   ], [summary]);
   const options = useMemo(() => {
     const tickets = allTickets;
@@ -735,15 +760,25 @@ export function Dashboard({
         <div><h2>Indicatori operativi</h2><span className="section-subtitle">Conteggi calcolati dal backend · Soglie SLA DEMO</span></div>
         <span className="demo-label">SLA DEMO</span>
       </div>
-      <div className="metric-grid">
-        {metrics.map((metric) => (
-          <div className="metric-card" key={metric.label}>
-            <div className="metric-top"><span>{metric.label}</span><i className={`metric-icon ${metric.style}`} aria-hidden="true">{metric.style === "red" || metric.style === "orange" ? "!" : "·"}</i></div>
-            <strong className={metric.value !== undefined && metric.value > 0 && (metric.style === "red" || metric.style === "orange") ? `metric-value alert alert-${metric.style}` : "metric-value"}>
-              {loading || metric.value === undefined ? "—" : metric.value}
-            </strong>
-            <small>{metric.hint}</small>
-          </div>
+      <div className="metric-groups">
+        {metricGroups.map((group) => (
+          <section className={`metric-category metric-category-${group.key}`} key={group.key} aria-labelledby={`metric-group-${group.key}`}>
+            <h3 id={`metric-group-${group.key}`}>{group.title}</h3>
+            <div className="metric-grid">
+              {group.metrics.map((metric) => (
+                <div className={`metric-card${!loading && metric.value === 0 ? " metric-card-zero" : ""}`} key={metric.label}>
+                  <div className="metric-top">
+                    <span>{metric.label}</span>
+                    <i className={`metric-icon ${metric.style}`} aria-hidden="true">{metric.style === "red" || metric.style === "orange" ? "!" : "·"}</i>
+                  </div>
+                  <strong className={metric.value !== undefined && metric.value > 0 && (metric.style === "red" || metric.style === "orange") ? `metric-value alert alert-${metric.style}` : "metric-value"}>
+                    {loading || metric.value === undefined ? "—" : metric.value}
+                  </strong>
+                  <small>{!loading && metric.value === 0 ? metric.zeroHint ?? metric.hint : metric.hint}</small>
+                </div>
+              ))}
+            </div>
+          </section>
         ))}
       </div>
 
