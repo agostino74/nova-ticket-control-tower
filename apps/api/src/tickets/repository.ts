@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import type { NextActionStatus, Ticket, TicketEvent, Verification } from "@nova/shared";
+import type { MonitoredTicket, Ticket, TicketEvent, Verification, VerificationOutcome } from "@nova/shared";
+import { monitorTicket } from "./monitoring";
 
 export interface TicketFilters {
   serviceNowStatus?: string;
@@ -8,22 +9,7 @@ export interface TicketFilters {
   priority?: string;
 }
 
-export function classifyNextAction(
-  ticket: Pick<Ticket, "next_action" | "next_action_owner" | "next_check_at" | "l2_monitoring_status">,
-  now = Date.now(),
-): NextActionStatus {
-  if (!ticket.next_action?.trim()) return "missing";
-  const nextCheckAt = ticket.next_check_at ? Date.parse(ticket.next_check_at) : Number.NaN;
-  if (ticket.l2_monitoring_status !== "closed" && Number.isFinite(nextCheckAt) && nextCheckAt < now) return "overdue";
-  if (!ticket.next_action_owner?.trim() || !Number.isFinite(nextCheckAt)) return "incomplete";
-  return "regular";
-}
-
-function withActionStatus(ticket: Ticket): Ticket {
-  return { ...ticket, next_action_status: classifyNextAction(ticket) };
-}
-
-export function listTickets(db: Database.Database, filters: TicketFilters): Ticket[] {
+export function listTickets(db: Database.Database, filters: TicketFilters, now = Date.now()): MonitoredTicket[] {
   const clauses: string[] = [];
   const params: Record<string, string> = {};
   if (filters.serviceNowStatus) {
@@ -43,8 +29,15 @@ export function listTickets(db: Database.Database, filters: TicketFilters): Tick
     params.search = `%${filters.search}%`;
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  return (db.prepare(`SELECT * FROM tickets ${where} ORDER BY status_since ASC, opened_at DESC`).all(params) as Ticket[])
-    .map(withActionStatus);
+  const rows = db.prepare(`
+    SELECT tickets.*,
+      (SELECT outcome FROM verifications WHERE ticket_id = tickets.id ORDER BY verified_at DESC, id DESC LIMIT 1)
+        AS latest_verification_outcome
+    FROM tickets ${where}
+    ORDER BY status_since ASC, opened_at DESC
+  `).all(params) as Array<Ticket & { latest_verification_outcome: VerificationOutcome | null }>;
+  return rows.map(({ latest_verification_outcome, ...ticket }) =>
+    monitorTicket(ticket, now, latest_verification_outcome));
 }
 
 export function getTicket(db: Database.Database, id: number) {
@@ -59,5 +52,5 @@ export function getTicket(db: Database.Database, id: number) {
     const row = verification as Omit<Verification, "user_confirmed"> & { user_confirmed: number };
     return { ...row, user_confirmed: Boolean(row.user_confirmed) };
   }) as Verification[];
-  return { ...withActionStatus(ticket), events, verifications };
+  return { ...monitorTicket(ticket, Date.now(), verifications[0]?.outcome ?? null), events, verifications };
 }

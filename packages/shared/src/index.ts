@@ -16,6 +16,35 @@ export const TICKET_STATUSES = [
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 export type VerificationOutcome = "OK" | "KO";
 export type NextActionStatus = "regular" | "overdue" | "missing" | "incomplete";
+export type SlaLevel = "Critical" | "High" | "Medium" | "Low";
+export const MONITORING_FLAGS = [
+  "action_overdue",
+  "action_missing",
+  "planning_incomplete",
+  "waiting_l3",
+  "waiting_l2_verification",
+  "retest_due_today",
+  "verification_failed",
+  "inactive_ticket",
+  "sla_at_risk",
+  "sla_breached",
+] as const;
+export type MonitoringFlag = (typeof MONITORING_FLAGS)[number];
+
+export interface MonitoringFlags extends Record<MonitoringFlag, boolean> {}
+
+export interface SlaMetrics {
+  mode: "DEMO";
+  configured: boolean;
+  level: SlaLevel | null;
+  target_hours: number | null;
+  elapsed_hours: number | null;
+  remaining_hours: number | null;
+  consumed_percent: number | null;
+  due_at: string | null;
+  at_risk: boolean;
+  breached: boolean;
+}
 
 export const STATUS_LABELS: Record<TicketStatus, string> = {
   new: "Da prendere in carico",
@@ -81,6 +110,36 @@ export interface Ticket {
   last_activity_at: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface MonitoredTicket extends Ticket {
+  monitoring_flags: MonitoringFlags;
+  sla_metrics: SlaMetrics;
+  operational_attention_score: number;
+  attention_reasons: string[];
+}
+
+export interface OperationalSummary {
+  generated_at: string;
+  monitoring_mode: "DEMO";
+  configuration: {
+    timezone: string;
+    inactive_after_hours: number;
+    sla_risk_threshold_percent: number;
+    sla_target_hours: Record<SlaLevel, number>;
+    attention_score_weights: Record<MonitoringFlag, number>;
+  };
+  open_l2: number;
+  action_overdue: number;
+  action_missing: number;
+  planning_incomplete: number;
+  waiting_l3: number;
+  waiting_l2_verification: number;
+  retest_due_today: number;
+  verification_failed: number;
+  inactive_ticket: number;
+  sla_demo_at_risk: number;
+  sla_demo_breached: number;
 }
 
 export interface Verification {

@@ -1,9 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from "express";
-import { TICKET_STATUSES } from "@nova/shared";
+import { MONITORING_FLAGS, TICKET_STATUSES, type MonitoringFlag } from "@nova/shared";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import { ALLOWED_TRANSITIONS } from "@nova/shared";
 import { getTicket, listTickets } from "./tickets/repository";
+import { buildOperationalSummary, getAttentionTickets } from "./tickets/monitoring";
 import { registerTicketRoutes } from "./tickets/routes";
 
 export function createApp(db: Database.Database) {
@@ -11,6 +12,23 @@ export function createApp(db: Database.Database) {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/api/tickets/attention", (req, res) => {
+    const l2MonitoringStatus = typeof req.query.l2_monitoring_status === "string" ? req.query.l2_monitoring_status : undefined;
+    if (l2MonitoringStatus && !TICKET_STATUSES.includes(l2MonitoringStatus as (typeof TICKET_STATUSES)[number])) {
+      return res.status(400).json({ error: "Stato L2 non valido." });
+    }
+    const monitoringFlag = typeof req.query.monitoring_flag === "string" ? req.query.monitoring_flag : undefined;
+    if (monitoringFlag && !MONITORING_FLAGS.includes(monitoringFlag as MonitoringFlag)) {
+      return res.status(400).json({ error: "Monitoring flag non valido." });
+    }
+    const now = Date.now();
+    return res.json(getAttentionTickets(listTickets(db, {}, now), {
+      l2Assignee: typeof req.query.l2_assignee === "string" ? req.query.l2_assignee : undefined,
+      l2MonitoringStatus,
+      severity: typeof req.query.severity === "string" ? req.query.severity : undefined,
+      monitoringFlag: monitoringFlag as MonitoringFlag | undefined,
+    }));
+  });
   app.get("/api/tickets", (req, res) => {
     const l2MonitoringStatus = typeof req.query.l2_monitoring_status === "string" ? req.query.l2_monitoring_status : undefined;
     if (l2MonitoringStatus && !TICKET_STATUSES.includes(l2MonitoringStatus as (typeof TICKET_STATUSES)[number])) {
@@ -25,21 +43,23 @@ export function createApp(db: Database.Database) {
     return res.json(result);
   });
 
+  app.get("/api/dashboard/summary", (_req, res) => {
+    const now = Date.now();
+    return res.json(buildOperationalSummary(listTickets(db, {}, now), now));
+  });
+
   app.get("/api/dashboard", (_req, res) => {
     const tickets = listTickets(db, {});
     const open = tickets.filter((ticket) => ticket.l2_monitoring_status !== "closed");
-    const now = Date.now();
-    const localDate = new Date();
-    const today = `${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, "0")}-${String(localDate.getDate()).padStart(2, "0")}`;
     const queues = {
       new: open.filter((ticket) => ticket.l2_monitoring_status === "new"),
       at_l3: open.filter((ticket) => ticket.l2_monitoring_status === "escalated_l3" || ticket.l2_monitoring_status === "awaiting_release"),
-      stale: open.filter((ticket) => now - Date.parse(ticket.status_since) >= 24 * 60 * 60 * 1000),
+      stale: open.filter((ticket) => ticket.monitoring_flags.inactive_ticket),
       awaiting_verification: open.filter((ticket) => ticket.l2_monitoring_status === "awaiting_l2_verification"),
-      retests_today: open.filter((ticket) => ticket.l2_monitoring_status === "retest_planned" && ticket.next_check_at?.slice(0, 10) === today),
-      sla_risk: open.filter((ticket) => Date.parse(ticket.sla_due_at) <= now + 24 * 60 * 60 * 1000),
+      retests_today: open.filter((ticket) => ticket.monitoring_flags.retest_due_today),
+      sla_risk: open.filter((ticket) => ticket.monitoring_flags.sla_at_risk || ticket.monitoring_flags.sla_breached),
       verification_ko: open.filter((ticket) => ticket.l2_monitoring_status === "verification_ko"),
-      without_next_action: open.filter((ticket) => !ticket.next_action?.trim()),
+      without_next_action: open.filter((ticket) => ticket.monitoring_flags.action_missing),
     };
     return res.json({
       open_l2: open.length,
