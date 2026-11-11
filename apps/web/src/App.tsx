@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ALLOWED_TRANSITIONS,
+  MONITORING_FLAGS,
   STATUS_LABELS,
   TICKET_STATUSES,
-  type DashboardSummary,
+  type MonitoredTicket,
+  type MonitoringFlag,
+  type OperationalSummary,
   type NextActionStatus,
   type Ticket,
   type TicketEvent,
@@ -11,11 +14,35 @@ import {
   type Verification,
 } from "@nova/shared";
 import { api } from "./api";
+import {
+  DEMO_OPERATOR,
+  emptyOperationalFilters,
+  filterOperationalTickets,
+  getQueueSection,
+  groupOperationalTickets,
+  sortByOperationalAttention,
+  type OperationalFilters,
+  type QueueSection,
+} from "./operationalQueue";
+import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
 
-type TicketDetail = Ticket & { events: TicketEvent[]; verifications: Verification[] };
+type TicketDetail = MonitoredTicket & { events: TicketEvent[]; verifications: Verification[] };
 type Page = "dashboard" | "tickets" | "ticket";
+type DashboardView = "grouped" | "all";
 
 const priorityOptions = ["1 - Critical", "2 - High", "3 - Moderate", "4 - Low"];
+const monitoringFlagLabels: Record<MonitoringFlag, string> = {
+  action_overdue: "Azione scaduta",
+  action_missing: "Prossima azione mancante",
+  planning_incomplete: "Pianificazione incompleta",
+  waiting_l3: "In attesa L3",
+  waiting_l2_verification: "In attesa verifica L2",
+  retest_due_today: "Retest oggi",
+  verification_failed: "Verifica KO",
+  inactive_ticket: "Ticket inattivo",
+  sla_at_risk: "SLA DEMO a rischio",
+  sla_breached: "SLA DEMO superato",
+};
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
   return new Intl.DateTimeFormat("it-IT", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
@@ -70,25 +97,61 @@ function getErrorMessage(error: unknown): string {
 
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [summary, setSummary] = useState<OperationalSummary | null>(null);
+  const [attentionTickets, setAttentionTickets] = useState<MonitoredTicket[]>([]);
+  const [allOperationalTickets, setAllOperationalTickets] = useState<MonitoredTicket[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [selected, setSelected] = useState<TicketDetail | null>(null);
+  const [detailReturnPage, setDetailReturnPage] = useState<"dashboard" | "tickets">("dashboard");
+  const [dashboardView, setDashboardView] = useState<DashboardView>("grouped");
+  const [l2AssigneeFilter, setL2AssigneeFilter] = useState("");
+  const [operationalStatusFilter, setOperationalStatusFilter] = useState("");
+  const [severityFilter, setSeverityFilter] = useState("");
+  const [monitoringFlagFilter, setMonitoringFlagFilter] = useState<MonitoringFlag | "">("");
+  const [moduleFilter, setModuleFilter] = useState("");
+  const [operationalSearch, setOperationalSearch] = useState("");
+  const [onlyMine, setOnlyMine] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadOperationalData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [dashboard, list] = await Promise.all([
-        api<DashboardSummary>("/dashboard"),
-        api<Ticket[]>(`/tickets?search=${encodeURIComponent(search)}${statusFilter ? `&l2_monitoring_status=${statusFilter}` : ""}${priorityFilter ? `&priority=${encodeURIComponent(priorityFilter)}` : ""}`),
-      ]);
-      setSummary(dashboard);
+      const data = await loadOperationalDashboard({
+        l2Assignee: l2AssigneeFilter,
+        l2Status: operationalStatusFilter,
+        severity: severityFilter,
+        monitoringFlag: monitoringFlagFilter,
+        module: "",
+        search: "",
+        onlyMine,
+      });
+      setSummary(data.summary);
+      setAttentionTickets(data.attentionTickets);
+      setAllOperationalTickets(data.allTickets);
+      setLastUpdatedAt(new Date().toISOString());
+    } catch (loadError) {
+      setError(`Impossibile aggiornare la dashboard. ${getErrorMessage(loadError)}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [l2AssigneeFilter, monitoringFlagFilter, onlyMine, operationalStatusFilter, severityFilter]);
+
+  useEffect(() => {
+    void loadOperationalData();
+  }, [loadOperationalData]);
+
+  const loadTickets = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const list = await api<Ticket[]>(`/tickets?search=${encodeURIComponent(search)}${statusFilter ? `&l2_monitoring_status=${statusFilter}` : ""}${priorityFilter ? `&priority=${encodeURIComponent(priorityFilter)}` : ""}`);
       setTickets(list);
     } catch (loadError) {
       setError(getErrorMessage(loadError));
@@ -98,13 +161,18 @@ export default function App() {
   }, [search, statusFilter, priorityFilter]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    if (page === "tickets") void loadTickets();
+  }, [loadTickets, page]);
+
+  const loadData = async () => {
+    await Promise.all([loadOperationalData(), loadTickets()]);
+  };
 
   const openTicket = async (id: number) => {
     setError("");
     try {
-      setSelected(await api<TicketDetail>(`/tickets/${id}`));
+      setDetailReturnPage(page === "tickets" ? "tickets" : "dashboard");
+      setSelected(await loadTicketDetail<TicketDetail>(id));
       setPage("ticket");
     } catch (loadError) {
       setError(getErrorMessage(loadError));
@@ -237,7 +305,7 @@ export default function App() {
         </header>
 
         <div className="page-content">
-          {(error || notice) && (
+          {(error || notice) && (page !== "dashboard" || notice) && (
             <div className={error ? "message error-message" : "message success-message"} role="status">
               <span>{error || notice}</span>
               <button onClick={() => { setError(""); setNotice(""); }} aria-label="Chiudi messaggio">×</button>
@@ -247,7 +315,43 @@ export default function App() {
           {page === "dashboard" && (
             <Dashboard
               summary={summary}
+              error={error}
+              attentionTickets={attentionTickets}
+              allTickets={allOperationalTickets}
               loading={loading}
+              lastUpdatedAt={lastUpdatedAt}
+              filters={{
+                l2Assignee: l2AssigneeFilter,
+                l2Status: operationalStatusFilter,
+                severity: severityFilter,
+                monitoringFlag: monitoringFlagFilter,
+                module: moduleFilter,
+                search: operationalSearch,
+                onlyMine,
+              }}
+              view={dashboardView}
+              onRefresh={() => void loadOperationalData()}
+              onFilterAssignee={setL2AssigneeFilter}
+              onFilterStatus={setOperationalStatusFilter}
+              onFilterSeverity={setSeverityFilter}
+              onFilterFlag={setMonitoringFlagFilter}
+              onFilterModule={setModuleFilter}
+              onSearch={setOperationalSearch}
+              onOnlyMine={(value) => {
+                setOnlyMine(value);
+                if (value) setL2AssigneeFilter("");
+              }}
+              onResetFilters={() => {
+                const emptyFilters = emptyOperationalFilters();
+                setL2AssigneeFilter(emptyFilters.l2Assignee);
+                setOperationalStatusFilter(emptyFilters.l2Status);
+                setSeverityFilter(emptyFilters.severity);
+                setMonitoringFlagFilter(emptyFilters.monitoringFlag);
+                setModuleFilter(emptyFilters.module);
+                setOperationalSearch(emptyFilters.search);
+                setOnlyMine(emptyFilters.onlyMine);
+              }}
+              onView={setDashboardView}
               onOpen={openTicket}
               onAllTickets={() => { setStatusFilter(""); setPriorityFilter(""); setSearch(""); setPage("tickets"); }}
             />
@@ -269,7 +373,7 @@ export default function App() {
           {page === "ticket" && selected && (
             <TicketDetailView
               ticket={selected}
-              onBack={() => setPage("tickets")}
+              onBack={() => setPage(detailReturnPage)}
               onTransition={runTransition}
               onSaveNextAction={saveNextAction}
               onVerification={saveVerification}
@@ -282,89 +386,215 @@ export default function App() {
   );
 }
 
-function Dashboard({
-  summary, loading, onOpen, onAllTickets,
+export function Dashboard({
+  summary, error, attentionTickets, allTickets, loading, lastUpdatedAt, filters, view,
+  onRefresh, onFilterAssignee, onFilterStatus, onFilterSeverity, onFilterFlag,
+  onFilterModule, onSearch, onOnlyMine, onResetFilters, onView, onOpen, onAllTickets,
 }: {
-  summary: DashboardSummary | null;
+  summary: OperationalSummary | null;
+  error: string;
+  attentionTickets: MonitoredTicket[];
+  allTickets: MonitoredTicket[];
   loading: boolean;
+  lastUpdatedAt: string | null;
+  filters: OperationalFilters;
+  view: DashboardView;
+  onRefresh: () => void;
+  onFilterAssignee: (value: string) => void;
+  onFilterStatus: (value: string) => void;
+  onFilterSeverity: (value: string) => void;
+  onFilterFlag: (value: MonitoringFlag | "") => void;
+  onFilterModule: (value: string) => void;
+  onSearch: (value: string) => void;
+  onOnlyMine: (value: boolean) => void;
+  onResetFilters: () => void;
+  onView: (value: DashboardView) => void;
   onOpen: (id: number) => void;
   onAllTickets: () => void;
 }) {
-  const metrics = useMemo(() => summary ? [
-    { label: "Ticket L2 aperti", value: summary.open_l2, style: "blue", hint: "Totale non chiusi" },
-    { label: "Da prendere in carico", value: summary.new_tickets, style: "violet", hint: "Nuove segnalazioni" },
-    { label: "Presso L3", value: summary.at_l3, style: "orange", hint: "Escalation e rilascio" },
-    { label: "Fermi oltre 24h", value: summary.stale_over_24h, style: "red", hint: "Nessun cambio stato" },
-    { label: "In attesa verifica L2", value: summary.awaiting_l2_verification, style: "teal", hint: "Soluzione da validare" },
-    { label: "Retest previsti oggi", value: summary.retests_today, style: "blue", hint: "Pianificati per oggi" },
-    { label: "SLA a rischio", value: summary.sla_at_risk, style: "red", hint: "Scadenza entro 24h" },
-    { label: "Verifiche KO", value: summary.verification_ko, style: "orange", hint: "Da rilavorare" },
-    { label: "Senza prossima azione", value: summary.without_next_action, style: "gray", hint: "Richiedono pianificazione" },
-  ] : [], [summary]);
+  const metrics = useMemo(() => [
+    { label: "Ticket aperti L2", value: summary?.open_l2, style: "blue", hint: "Totale non chiusi" },
+    { label: "Azioni scadute", value: summary?.action_overdue, style: "orange", hint: "Prossimo controllo superato" },
+    { label: "Senza prossima azione", value: summary?.action_missing, style: "gray", hint: "Richiedono pianificazione" },
+    { label: "In attesa L3", value: summary?.waiting_l3, style: "violet", hint: "Risposta o rilascio" },
+    { label: "In attesa verifica L2", value: summary?.waiting_l2_verification, style: "blue", hint: "Soluzione da validare" },
+    { label: "Retest oggi", value: summary?.retest_due_today, style: "blue", hint: "Pianificati per oggi" },
+    { label: "Verifiche KO", value: summary?.verification_failed, style: "red", hint: "Da rilavorare" },
+    { label: "Ticket inattivi", value: summary?.inactive_ticket, style: "violet", hint: `Soglia: ${summary?.configuration.inactive_after_hours ?? "—"}h` },
+    { label: "SLA DEMO a rischio", value: summary?.sla_demo_at_risk, style: "orange", hint: "Soglie dimostrative" },
+    { label: "SLA DEMO superati", value: summary?.sla_demo_breached, style: "red", hint: "Soglie dimostrative" },
+  ], [summary]);
+  const options = useMemo(() => {
+    const tickets = allTickets;
+    return {
+      assignees: [...new Set(tickets.map((ticket) => ticket.l2_assignee).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it")),
+      severities: [...new Set(tickets.map((ticket) => ticket.severity).filter(Boolean))].sort(),
+      modules: [...new Set(tickets.map((ticket) => ticket.nova_module).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it")),
+    };
+  }, [allTickets]);
+  const visibleTickets = useMemo(
+    () => filterOperationalTickets(view === "all" ? allTickets : attentionTickets, filters),
+    [allTickets, attentionTickets, filters, view],
+  );
+  const groups = useMemo(() => groupOperationalTickets(visibleTickets), [visibleTickets]);
+  const sections: Array<{ key: QueueSection; title: string; description: string }> = [
+    { key: "urgent", title: "URGENTI", description: "SLA superati o a rischio, verifiche KO e azioni scadute" },
+    { key: "verify", title: "DA VERIFICARE", description: "Verifiche L2 in attesa e retest previsti oggi" },
+    { key: "monitor", title: "DA MONITORARE", description: "Attese L3 e ticket inattivi" },
+    { key: "plan", title: "DA PIANIFICARE", description: "Prossima azione mancante o pianificazione incompleta" },
+    { key: "regular", title: "REGOLARI", description: "Nessun flag di attenzione attivo" },
+  ];
 
   return (
     <>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">PANORAMICA OPERATIVA <span className="live-dot" /> LIVE LOCALE</div>
-          <h1>Buongiorno, team L2</h1>
-          <p>Monitora i ticket NOVA dalla presa in carico alla verifica della soluzione.</p>
+          <div className="eyebrow">PANORAMICA OPERATIVA · OPERATORE DEMO: {DEMO_OPERATOR}</div>
+          <h1>Le mie attività di oggi</h1>
+          <p>Attività L2 ordinate per necessità di intervento. Le soglie SLA sono DEMO e non costituiscono una policy ufficiale.</p>
         </div>
-        <button className="button button-primary" onClick={onAllTickets}>Apri ticket <span>→</span></button>
+        <div className="dashboard-actions">
+          <button className="button button-secondary" onClick={onAllTickets}>Apri elenco ticket <span>→</span></button>
+          <button className="button button-primary" onClick={onRefresh} disabled={loading} aria-busy={loading}>
+            {loading ? "Aggiornamento…" : "Aggiorna dati"}
+          </button>
+        </div>
       </div>
 
       <div className="section-heading">
-        <div><h2>Indicatori operativi</h2><span className="section-subtitle">Aggiornati in tempo reale</span></div>
-        <span className="demo-label">DATI SINTETICI</span>
+        <div><h2>Indicatori operativi</h2><span className="section-subtitle">Conteggi calcolati dal backend · Soglie SLA DEMO</span></div>
+        <span className="demo-label">SLA DEMO</span>
       </div>
       <div className="metric-grid">
         {metrics.map((metric) => (
           <div className="metric-card" key={metric.label}>
-            <div className="metric-top"><span>{metric.label}</span><i className={`metric-icon ${metric.style}`}>{metric.style === "red" ? "!" : "·"}</i></div>
-            <strong className={metric.value > 0 && (metric.style === "red" || metric.style === "orange") ? "metric-value alert" : "metric-value"}>{loading ? "—" : metric.value}</strong>
+            <div className="metric-top"><span>{metric.label}</span><i className={`metric-icon ${metric.style}`} aria-hidden="true">{metric.style === "red" || metric.style === "orange" ? "!" : "·"}</i></div>
+            <strong className={metric.value !== undefined && metric.value > 0 && (metric.style === "red" || metric.style === "orange") ? `metric-value alert alert-${metric.style}` : "metric-value"}>
+              {loading || metric.value === undefined ? "—" : metric.value}
+            </strong>
             <small>{metric.hint}</small>
           </div>
         ))}
       </div>
 
       <div className="section-heading queue-heading">
-        <div><h2>Code da presidiare</h2><span className="section-subtitle">Priorità alle attività che richiedono un’azione L2</span></div>
-        <button className="text-button" onClick={onAllTickets}>Tutti i ticket <span>→</span></button>
+        <div><h2>Coda operativa</h2><span className="section-subtitle">{lastUpdatedAt ? `Ultimo aggiornamento riuscito: ${formatDate(lastUpdatedAt)}` : "Dati non ancora aggiornati"}</span></div>
+        <div className="view-switch" role="group" aria-label="Vista della coda">
+          <button className={view === "grouped" ? "selected" : ""} onClick={() => onView("grouped")}>Per priorità</button>
+          <button className={view === "all" ? "selected" : ""} onClick={() => onView("all")}>Tutta la coda</button>
+        </div>
       </div>
-      <div className="queue-grid">
-        <QueueCard title="Attesa verifica L2" icon="✓" color="teal" tickets={summary?.queues.awaiting_verification ?? []} empty="Nessuna verifica in attesa" onOpen={onOpen} />
-        <QueueCard title="Verifica KO" icon="!" color="orange" tickets={summary?.queues.verification_ko ?? []} empty="Nessun KO da rilavorare" onOpen={onOpen} />
-        <QueueCard title="Senza prossima azione" icon="↗" color="red" tickets={summary?.queues.without_next_action ?? []} empty="Tutti i ticket hanno un'azione" onOpen={onOpen} />
+      <div className="operational-filters">
+        <label>Assegnatario L2
+          <select value={filters.l2Assignee} onChange={(event) => onFilterAssignee(event.target.value)} disabled={filters.onlyMine}>
+            <option value="">Tutti</option>{options.assignees.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Stato operativo L2
+          <select value={filters.l2Status} onChange={(event) => onFilterStatus(event.target.value)}>
+            <option value="">Tutti gli stati</option>{TICKET_STATUSES.map((status) => <option value={status} key={status}>{STATUS_LABELS[status]}</option>)}
+          </select>
+        </label>
+        <label>Severity
+          <select value={filters.severity} onChange={(event) => onFilterSeverity(event.target.value)}>
+            <option value="">Tutte</option>{options.severities.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label>Monitoring flag
+          <select value={filters.monitoringFlag} onChange={(event) => onFilterFlag(event.target.value as MonitoringFlag | "")}>
+            <option value="">Tutti i flag</option>{MONITORING_FLAGS.map((flag) => <option value={flag} key={flag}>{monitoringFlagLabels[flag]}</option>)}
+          </select>
+        </label>
+        <label>Modulo NOVA
+          <select value={filters.module} onChange={(event) => onFilterModule(event.target.value)}>
+            <option value="">Tutti i moduli</option>{options.modules.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </label>
+        <label className="operational-search">Ricerca testuale
+          <input value={filters.search} onChange={(event) => onSearch(event.target.value)} placeholder="Numero, titolo, modulo, azione…" />
+        </label>
+        <label className="only-mine-filter"><input type="checkbox" checked={filters.onlyMine} onChange={(event) => onOnlyMine(event.target.checked)} /> Solo le mie attività</label>
+        <button className="button button-secondary reset-filters" onClick={onResetFilters}>Azzera filtri</button>
       </div>
+      <p className="results-count operational-results" aria-live="polite">{visibleTickets.length} {visibleTickets.length === 1 ? "risultato" : "risultati"}</p>
+      {loading && <div className="queue-state" role="status">Caricamento delle attività…</div>}
+      {!loading && error && <div className="queue-state queue-state-error" role="alert">{error}</div>}
+      {!loading && !error && visibleTickets.length === 0 && (
+        <div className="queue-state" role="status">Nessun ticket corrisponde ai filtri selezionati.</div>
+      )}
+      {!loading && !error && visibleTickets.length > 0 && (view === "all" ? (
+        <section className="all-queue-list" aria-label="Tutta la coda">
+          {sortByOperationalAttention(visibleTickets).map((ticket) => (
+            <OperationalTicketCard key={ticket.id} ticket={ticket} section={getQueueSection(ticket)} onOpen={onOpen} />
+          ))}
+        </section>
+      ) : (
+        <div className="operational-sections">
+          {sections.filter(({ key }) => groups[key].length > 0).map(({ key, title, description }) => (
+            <section className="operational-section" key={key} aria-labelledby={`section-${key}`}>
+              <div className="operational-section-heading"><div><h3 id={`section-${key}`}>{title}</h3><p>{description}</p></div><span>{groups[key].length}</span></div>
+              <div className="operational-card-list">{groups[key].map((ticket) => (
+                <OperationalTicketCard key={ticket.id} ticket={ticket} section={key} onOpen={onOpen} />
+              ))}</div>
+            </section>
+          ))}
+        </div>
+      ))}
     </>
   );
 }
 
-function QueueCard({
-  title, icon, color, tickets, empty, onOpen,
+function OperationalTicketCard({
+  ticket, section, onOpen,
 }: {
-  title: string;
-  icon: string;
-  color: string;
-  tickets: Ticket[];
-  empty: string;
+  ticket: MonitoredTicket;
+  section: QueueSection;
   onOpen: (id: number) => void;
 }) {
+  const indicator: Record<QueueSection, { label: string; icon: string }> = {
+    urgent: { label: "Urgente", icon: "!" },
+    verify: { label: "Da verificare", icon: "✓" },
+    monitor: { label: "Da monitorare", icon: "◷" },
+    plan: { label: "Da pianificare", icon: "◇" },
+    regular: { label: "Regolare", icon: "✓" },
+  };
+  const state = indicator[section];
+  const indicatorTone = section === "urgent"
+    ? ticket.monitoring_flags.sla_breached || ticket.monitoring_flags.verification_failed
+      ? "urgent-critical"
+      : "urgent-warning"
+    : section;
   return (
-    <section className="queue-card">
-      <div className="queue-card-heading">
-        <span className={`queue-icon ${color}`}>{icon}</span><h3>{title}</h3><span className="queue-total">{tickets.length}</span>
+    <article className={`operational-ticket ticket-${section} ${section === "urgent" ? `ticket-${indicatorTone}` : ""}`}>
+      <div className="ticket-card-head">
+        <span className={`attention-indicator indicator-${indicatorTone}`} role="status" aria-label={`Classificazione: ${state.label}`}>
+          <span aria-hidden="true">{state.icon}</span> {state.label}
+        </span>
+        <button className="ticket-open-link" onClick={() => onOpen(ticket.id)} aria-label={`Apri dettaglio ${ticket.number}`}>Apri dettaglio <span aria-hidden="true">→</span></button>
       </div>
-      {tickets.length === 0 ? <div className="queue-empty">{empty}</div> : (
-        <div className="queue-items">
-          {tickets.slice(0, 4).map((ticket) => (
-            <button className="queue-ticket" key={ticket.id} onClick={() => onOpen(ticket.id)}>
-              <span><b>{ticket.number}</b><small>{ticket.title}</small></span><span className="queue-arrow">→</span>
-            </button>
-          ))}
+      <div className="ticket-card-main">
+        <div className="ticket-card-identity"><strong>{ticket.number}</strong><h4>{ticket.title}</h4><span>{ticket.nova_module}</span></div>
+        <div className="ticket-card-states">
+          <span className="servicenow-status">ServiceNow: {ticket.servicenow_status}</span>
+          <span className={statusClass(ticket.l2_monitoring_status)}>L2: {STATUS_LABELS[ticket.l2_monitoring_status]}</span>
+          <span className={priorityClass(ticket.priority)}>{ticket.severity} · {ticket.priority}</span>
         </div>
-      )}
-    </section>
+      </div>
+      <div className="attention-reasons">
+        <strong>Richiede attenzione perché:</strong>
+        {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
+      </div>
+      <div className="ticket-operational-details">
+        <span><b>Assegnatario L2</b>{ticket.l2_assignee}</span>
+        <span><b>Prossima azione</b>{ticket.next_action?.trim() || "Non pianificata"}</span>
+        <span><b>Responsabile azione</b>{ticket.next_action_owner || "Non assegnato"}</span>
+        <span><b>Prossimo controllo</b>{formatDate(ticket.next_check_at)}</span>
+        <span><b>Tempo nello stato</b>{formatElapsed(ticket.status_since)}</span>
+        <span><b>Tempo dall'ultima attività</b>{formatElapsed(ticket.last_activity_at)}</span>
+        <span><b>SLA DEMO consumato</b>{ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}%`}</span>
+        <span><b>Priorità operativa interna</b>{ticket.operational_attention_score}</span>
+      </div>
+    </article>
   );
 }
 
@@ -472,7 +702,7 @@ function SelectField({
   return <label className="field">{label}<select name={name} defaultValue={defaultValue}>{options.map((option) => <option key={option}>{option}</option>)}</select></label>;
 }
 
-function TicketDetailView({
+export function TicketDetailView({
   ticket, onBack, onTransition, onSaveNextAction, onVerification,
 }: {
   ticket: TicketDetail;
@@ -501,23 +731,34 @@ function TicketDetailView({
       <div className="detail-layout">
         <div className="detail-main">
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">DETTAGLIO</span><h2>Informazioni ticket</h2></div><span className="small-id">SNOW · {ticket.number}</span></div>
+            <div className="card-title"><div><span className="card-kicker">A · DATI SERVICENOW</span><h2>Informazioni ticket</h2></div><span className="small-id">SNOW · {ticket.number}</span></div>
             <p className="description">{ticket.description}</p>
             <div className="info-grid">
               <Info label="Sede" value={ticket.site} /><Info label="Modulo NOVA" value={ticket.nova_module} />
               <Info label="Funzione" value={ticket.function_name} /><Info label="Segnalante" value={ticket.reporter} />
               <Info label="Categoria" value={`${ticket.category} / ${ticket.subcategory}`} /><Info label="Ambiente" value={ticket.environment} />
-              <Info label="Impatto / urgenza" value={`${ticket.impact} / ${ticket.urgency}`} /><Info label="Assegnatario L2" value={ticket.l2_assignee} />
-              <Info label="Gruppo L3" value={ticket.l3_group ?? "—"} /><Info label="Data escalation" value={formatDate(ticket.escalated_at)} />
-              <Info label="Azure DevOps" value={ticket.ado_id ?? "—"} /><Info label="Release / hotfix" value={ticket.release ?? "—"} />
-              <Info label="Tempo nello stato L2" value={`${formatElapsed(ticket.status_since)} · dal ${formatDate(ticket.status_since)}`} />
-              <Info label="Tempo dall'ultima attività" value={`${formatElapsed(ticket.last_activity_at)} · ${formatDate(ticket.last_activity_at)}`} />
-              <Info label="SLA target demo" value={formatDate(ticket.sla_due_at)} />
+              <Info label="Impatto / urgenza" value={`${ticket.impact} / ${ticket.urgency}`} />
+              <Info label="Aperto il" value={formatDate(ticket.opened_at)} />
             </div>
           </section>
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">PIANIFICAZIONE L2</span><h2>Prossima azione</h2></div></div>
+            <div className="card-title"><div><span className="card-kicker">B · GESTIONE OPERATIVA L2</span><h2>Stato operativo</h2></div></div>
+            <div className="state-comparison">
+              <div><span>ServiceNow status</span><strong className="servicenow-status">{ticket.servicenow_status}</strong></div>
+              <div><span>L2 monitoring status</span><strong className={statusClass(ticket.l2_monitoring_status)}>{STATUS_LABELS[ticket.l2_monitoring_status]}</strong></div>
+            </div>
+            <p className="state-separation-note">Lo stato ServiceNow e lo stato operativo L2 sono informazioni distinte e non equivalenti.</p>
+            <div className="info-grid">
+              <Info label="Assegnatario L2" value={ticket.l2_assignee} />
+              <Info label="Severity" value={ticket.severity} />
+              <Info label="Tempo nello stato corrente" value={`${formatElapsed(ticket.status_since)} · dal ${formatDate(ticket.status_since)}`} />
+              <Info label="Tempo dall'ultima attività" value={`${formatElapsed(ticket.last_activity_at)} · ${formatDate(ticket.last_activity_at)}`} />
+            </div>
+          </section>
+
+          <section className="content-card">
+            <div className="card-title"><div><span className="card-kicker">C · PROSSIMA AZIONE</span><h2>Pianificazione L2</h2></div></div>
             <div className={`next-action-summary action-${ticket.next_action_status}`} role="status">
               <div className="next-action-summary-top">
                 <span>STATO DELL'AZIONE</span>
@@ -540,9 +781,30 @@ function TicketDetailView({
             </form>
           </section>
 
+          <section className="content-card">
+            <div className="card-title"><div><span className="card-kicker">D · SLA DEMO E MONITORAGGIO</span><h2>Indicatori forniti dal backend</h2></div><span className="demo-label">DEMO</span></div>
+            <div className="info-grid">
+              <Info label="Modalità SLA" value="DEMO · non ufficiale" />
+              <Info label="Severity / livello SLA" value={ticket.sla_metrics.level ?? "Non configurato"} />
+              <Info label="SLA consumato" value={ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}%`} />
+              <Info label="Scadenza SLA DEMO" value={formatDate(ticket.sla_metrics.due_at)} />
+              <Info label="Tempo SLA residuo" value={ticket.sla_metrics.remaining_hours === null ? "—" : `${Math.max(0, ticket.sla_metrics.remaining_hours).toFixed(1)} ore`} />
+              <Info label="Priorità operativa interna" value={String(ticket.operational_attention_score)} />
+            </div>
+            <div className="attention-reasons detail-reasons">
+              <strong>Richiede attenzione perché:</strong>
+              {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
+            </div>
+            <div className="monitoring-flag-list">
+              {MONITORING_FLAGS.filter((flag) => ticket.monitoring_flags[flag]).map((flag) => (
+                <span key={flag} className={`monitoring-flag flag-${flag}`}>{monitoringFlagLabels[flag]}</span>
+              ))}
+            </div>
+          </section>
+
           {canVerify && (
             <section className="content-card verification-card">
-              <div className="card-title"><div><span className="card-kicker">CONTROLLO OBBLIGATORIO L2</span><h2>Registra verifica</h2></div></div>
+              <div className="card-title"><div><span className="card-kicker">E · VERIFICHE E RETEST</span><h2>Registra verifica</h2></div></div>
               <form className="form-grid compact-form" onSubmit={onVerification}>
                 <Field label="Tipo verifica" name="verification_type" required defaultValue="Retest funzionale" />
                 <label className="field">Data e ora<input type="datetime-local" name="verified_at" defaultValue={dateTimeLocal(new Date())} required /></label>
@@ -560,7 +822,7 @@ function TicketDetailView({
           )}
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">TIMELINE APPEND-ONLY</span><h2>Tracciabilità</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
+            <div className="card-title"><div><span className="card-kicker">F · TRACCIABILITÀ APPEND-ONLY</span><h2>Timeline</h2></div><span className="small-id">{ticket.events.length} eventi</span></div>
             <div className="timeline" aria-label="Tracciabilità cronologica">
               {ticket.events.map((event) => (
                 <div className="timeline-item" key={event.id}>
@@ -591,7 +853,7 @@ function TicketDetailView({
           </section>
 
           <section className="content-card">
-            <div className="card-title"><div><span className="card-kicker">ESITI L2</span><h2>Verifiche registrate</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
+            <div className="card-title"><div><span className="card-kicker">E · VERIFICHE E RETEST</span><h2>Verifiche registrate</h2></div><span className="queue-total">{ticket.verifications.length}</span></div>
             {ticket.verifications.length === 0 ? <p className="muted-copy">Nessuna verifica ancora registrata.</p> : (
               <div className="verification-list">
                 {ticket.verifications.map((verification) => (

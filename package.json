@@ -8,7 +8,7 @@
   "scripts": {
     "build": "npm run build -w @nova/shared && npm run build -w @nova/api && npm run build -w @nova/web",
     "dev": "npm run build -w @nova/shared && concurrently -k \"npm:dev --workspace @nova/api\" \"npm:dev --workspace @nova/web\"",
-    "test": "npm run build -w @nova/shared && npm run test -w @nova/api"
+    "test": "npm run build -w @nova/shared && npm run test -w @nova/api && npm run test -w @nova/web"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

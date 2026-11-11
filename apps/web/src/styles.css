@@ -266,3 +266,105 @@ tbody tr:last-child td { border-bottom: 0; }
   .card-title { align-items: flex-start; }
   .timeline-top { flex-direction: column; gap: 4px; }
 }
+
+:focus-visible { outline: 3px solid #185abc; outline-offset: 3px; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.dashboard-actions .button:disabled { cursor: progress; opacity: .7; }
+.metric-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.metric-card { min-width: 0; }
+.metric-value.alert-orange { color: #a95915; }
+.metric-top { gap: 8px; line-height: 1.35; }
+.metric-card small { color: #64728a; line-height: 1.4; }
+.queue-heading { align-items: center; }
+.view-switch { display: flex; padding: 3px; gap: 2px; border: 1px solid #dfe5ef; border-radius: 7px; background: #fff; }
+.view-switch button { border: 0; border-radius: 5px; background: transparent; padding: 7px 10px; color: #4e5e75; font-size: 12px; }
+.view-switch button.selected { background: #eaf0ff; color: #244eae; font-weight: 700; }
+.operational-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; margin: 14px 0 7px; padding: 14px; border: 1px solid #e6ebf3; border-radius: 9px; background: #fff; }
+.operational-filters > label:not(.only-mine-filter) { display: flex; flex-direction: column; gap: 5px; color: #45536b; font-size: 12px; font-weight: 600; }
+.operational-filters input:not([type="checkbox"]), .operational-filters select { width: 100%; min-width: 0; height: 36px; border: 1px solid #cbd4e1; border-radius: 5px; background: #fff; padding: 0 9px; color: #25334a; font-size: 12px; }
+.operational-filters input:focus, .operational-filters select:focus { border-color: #356acb; box-shadow: 0 0 0 3px #356acb22; outline: 0; }
+.operational-search { grid-column: span 2; }
+.operational-filters .only-mine-filter { display: flex; align-items: center; gap: 8px; color: #34425a; font-size: 12px; font-weight: 600; }
+.only-mine-filter input { width: 16px; height: 16px; accent-color: #315ebd; }
+.button.reset-filters { justify-self: start; padding: 7px 12px; }
+.operational-results { margin: 10px 0; color: #56657a; }
+.queue-state { padding: 30px 18px; border: 1px solid #dfe5ee; border-radius: 8px; background: #fff; color: #43536b; text-align: center; }
+.queue-state-error { border-color: #d78a34; border-left: 4px solid #bd6a1e; background: #fff8ed; color: #643b16; }
+.operational-sections, .all-queue-list { display: grid; gap: 17px; }
+.operational-section { min-width: 0; }
+.operational-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 19px 0 9px; }
+.operational-section-heading h3 { margin: 0; color: #263650; font-size: 14px; letter-spacing: .05em; }
+.operational-section-heading p { margin: 4px 0 0; color: #56657a; font-size: 12px; }
+.operational-section-heading > span { display: grid; min-width: 26px; height: 26px; place-items: center; padding: 0 6px; border-radius: 13px; background: #e9edf4; color: #34425a; font-size: 12px; font-weight: 700; }
+.operational-card-list { display: grid; gap: 10px; }
+.operational-ticket { min-width: 0; padding: 15px 17px; border: 1px solid #dfe5ee; border-left: 4px solid #66758a; border-radius: 8px; background: #fff; box-shadow: var(--card-shadow); }
+.ticket-urgent { border-left-color: #bd6a1e; }
+.ticket-urgent-critical { border-left-color: #9e2934; }
+.ticket-urgent-warning { border-left-color: #bd6a1e; }
+.ticket-verify { border-left-color: #315ebd; }
+.ticket-monitor { border-left-color: #7452a8; }
+.ticket-plan { border-left-color: #707b8b; }
+.ticket-regular { border-left-color: #24795b; }
+.ticket-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.attention-indicator { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid currentColor; border-radius: 15px; font-size: 12px; font-weight: 700; }
+.indicator-urgent-critical { color: #9e2934; background: #fff0f1; }
+.indicator-urgent-warning { color: #8a4c10; background: #fff4e5; }
+.indicator-verify { color: #254f9c; background: #eef4ff; }
+.indicator-monitor { color: #593984; background: #f5efff; }
+.indicator-plan { color: #4f5b6d; background: #f0f2f5; }
+.indicator-regular { color: #216347; background: #edf8f1; }
+.ticket-open-link { border: 0; background: transparent; color: #244eae; font-size: 12px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.ticket-open-link:hover { color: #183778; }
+.ticket-card-main { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.ticket-card-identity { min-width: 0; }
+.ticket-card-identity > strong { color: #244eae; font-size: 15px; }
+.ticket-card-identity h4 { margin: 4px 0; color: #27344a; font-size: 15px; line-height: 1.4; }
+.ticket-card-identity > span { color: #526179; font-size: 12px; }
+.ticket-card-states { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.attention-reasons { margin-top: 12px; padding: 10px 12px; border: 1px solid #dce3ed; border-radius: 6px; background: #f8faff; color: #263650; }
+.attention-reasons > strong { font-size: 12px; }
+.attention-reasons ul { display: flex; flex-wrap: wrap; gap: 5px 22px; margin: 7px 0 0; padding-left: 19px; color: #243a5a; font-size: 12px; font-weight: 600; }
+.attention-reasons p { margin: 6px 0 0; color: #47566d; font-size: 12px; }
+.ticket-operational-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px 15px; margin-top: 12px; }
+.ticket-operational-details > span { min-width: 0; overflow-wrap: anywhere; color: #35445c; font-size: 12px; line-height: 1.45; }
+.ticket-operational-details b { display: block; margin-bottom: 3px; color: #5c6a7f; font-size: 11px; }
+.state-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.state-comparison > div { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 12px; border: 1px solid #e0e6ef; border-radius: 6px; background: #fbfcfe; }
+.state-comparison > div > span { color: #47566d; font-size: 12px; font-weight: 700; }
+.state-separation-note { margin: 10px 0 16px; color: #4e5e75; font-size: 12px; }
+.detail-reasons { margin-top: 17px; }
+.monitoring-flag-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.monitoring-flag { padding: 5px 8px; border: 1px solid #cfd7e2; border-radius: 14px; background: #f7f8fa; color: #36445a; font-size: 11px; font-weight: 600; }
+.flag-sla_breached, .flag-verification_failed { border-color: #e1adb2; background: #fff0f1; color: #8e2630; }
+.flag-sla_at_risk, .flag-action_overdue { border-color: #e8c99e; background: #fff5e8; color: #79440e; }
+.flag-waiting_l2_verification, .flag-retest_due_today { border-color: #b6c8ed; background: #eef4ff; color: #254f9c; }
+.flag-waiting_l3, .flag-inactive_ticket { border-color: #cbbce1; background: #f5efff; color: #593984; }
+.flag-action_missing, .flag-planning_incomplete { border-color: #d0d5dd; background: #f0f2f5; color: #4f5b6d; }
+
+@media (min-width: 1600px) {
+  .page-content { max-width: 1660px; }
+}
+@media (max-width: 1100px) {
+  .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ticket-operational-details { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .operational-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 800px) {
+  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .operational-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .operational-search { grid-column: span 2; }
+  .ticket-card-main { flex-direction: column; }
+  .ticket-card-states { justify-content: flex-start; }
+  .ticket-operational-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-actions { width: 100%; }
+}
+@media (max-width: 560px) {
+  .dashboard-actions { flex-direction: column; }
+  .dashboard-actions .button { width: 100%; }
+  .queue-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .operational-filters { grid-template-columns: 1fr; }
+  .operational-search { grid-column: auto; }
+  .ticket-operational-details { grid-template-columns: 1fr 1fr; }
+  .state-comparison { grid-template-columns: 1fr; }
+  .ticket-card-head { align-items: flex-start; flex-direction: column; }
+}
