@@ -29,7 +29,9 @@ export function listClosedTicketHistory(db: Database.Database): ClosedTicketHist
     LEFT JOIN ticket_events AS closure
       ON closure.id = (
         SELECT id FROM ticket_events
-        WHERE ticket_id = tickets.id AND event_type = 'transition' AND to_l2_monitoring_status = 'closed'
+        WHERE ticket_id = tickets.id
+          AND event_type IN ('transition', 'imported_closed')
+          AND to_l2_monitoring_status = 'closed'
         ORDER BY created_at DESC, id DESC LIMIT 1
       )
     LEFT JOIN verifications AS verification
@@ -37,7 +39,7 @@ export function listClosedTicketHistory(db: Database.Database): ClosedTicketHist
         SELECT id FROM verifications
         WHERE ticket_id = tickets.id ORDER BY verified_at DESC, id DESC LIMIT 1
       )
-    WHERE tickets.l2_monitoring_status = 'closed'
+    WHERE tickets.l2_monitoring_status = 'closed' AND tickets.source != 'superseded'
     ORDER BY closure.created_at DESC, tickets.opened_at DESC, tickets.id DESC
   `).all() as ClosedTicketHistoryEntry[];
 }
@@ -48,7 +50,7 @@ export function listTickets(
   now = Date.now(),
   config: OperationalConfiguration = getOperationalConfiguration(db),
 ): MonitoredTicket[] {
-  const clauses: string[] = [];
+  const clauses: string[] = ["source != 'superseded'"];
   const params: Record<string, string> = {};
   if (filters.serviceNowStatus) {
     clauses.push("servicenow_status = @serviceNowStatus");
@@ -63,7 +65,7 @@ export function listTickets(
     params.priority = filters.priority;
   }
   if (filters.search) {
-    clauses.push("(number LIKE @search OR title LIKE @search OR site LIKE @search OR nova_module LIKE @search OR l2_assignee LIKE @search)");
+    clauses.push("(number LIKE @search OR title LIKE @search OR site LIKE @search OR nova_module LIKE @search OR l2_assignee LIKE @search OR assignment_group LIKE @search OR internal_group LIKE @search OR contracts_ci LIKE @search)");
     params.search = `%${filters.search}%`;
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
@@ -80,7 +82,7 @@ export function listTickets(
 
 export function getTicket(db: Database.Database, id: number) {
   const config = getOperationalConfiguration(db);
-  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as Ticket | undefined;
+  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ? AND source != 'superseded'").get(id) as Ticket | undefined;
   if (!ticket) return null;
   const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at ASC, id ASC").all(id) as TicketEvent[];
   const verifications = db.prepare(`

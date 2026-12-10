@@ -17,6 +17,8 @@
 
 **ServiceNow Resolved != verifica L2 completata.** `servicenow_status` rappresenta lo stato dichiarato dal sistema di record; `l2_monitoring_status` rappresenta il workflow locale di controllo. La risoluzione ServiceNow non sostituisce un retest né crea una verifica OK. Un tentativo di chiusura senza verifica L2 OK documentata viene rifiutato dal backend.
 
+Il requisito di verifica OK si applica alla chiusura manuale L2. Durante l'import XLSX, un ticket che ServiceNow dichiara già chiuso o completato entra nello storico con un evento `imported_closed`. Se un XLSX successivo lo riporta come aperto, torna in stato operativo `new` con un evento `imported_reopened`. Questi eventi documentano lo stato importato.
+
 ## Tracciabilità
 
 La timeline registra attività, transizioni e verifiche in ordine cronologico. Gli eventi sono append-only. Le modifiche di prossima azione, responsabile e prossimo controllo sono registrate come attività; la data di ultima attività viene aggiornata quando avvengono modifiche operative. Gli esiti delle verifiche rimangono consultabili anche dopo una successiva transizione.

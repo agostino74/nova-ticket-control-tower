@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { test } from "node:test";
+import { ServiceNowSnapshotPage } from "./ServiceNowSnapshotPage";
+
+test("shows real ServiceNow fields in a separate read-only snapshot view", () => {
+  const html = renderToStaticMarkup(createElement(ServiceNowSnapshotPage, {
+    snapshot: {
+      imported_at: "2026-01-15T10:30:00.000Z",
+      record_count: 1,
+      records: [{
+        sys_id: "sys-id",
+        number: "RITM0012345",
+        title: "Accesso applicativo",
+        description: "",
+        opened_at: "2026-01-15 10:30:00",
+        priority: "2 - High",
+        urgency: "1 - High",
+        state: "In Progress",
+        requester: "",
+        assignment_group: "NOVA L2",
+        internal_group: "",
+        distributor: "SOGEI",
+        assigned_to: "Operatore",
+        contracts_ci: "",
+      }],
+    },
+    history: null,
+    loading: false,
+    historyLoading: false,
+    error: "",
+    notice: "Non ci sono aggiornamenti da fare. Il file presente in cartella è meno recente (o uguale) all'ultimo importato.",
+    historyError: "",
+    onImport: () => {},
+    onImportLatestDownload: () => {},
+    onImportFile: () => {},
+    onLoadMoreHistory: () => {},
+  }));
+  assert.match(html, /Coda ServiceNow/);
+  assert.match(html, /<th>Distributore<\/th>/);
+  assert.match(html, /<th>Urgenza<\/th>/);
+  assert.match(html, /<td>1 - High<\/td>/);
+  assert.match(html, /<td>SOGEI<\/td>/);
+  assert.match(html, /Il gruppo assegnatario identifica la coda L1\/L2/);
+  assert.match(html, /Nessun dato viene scritto su ServiceNow/);
+  assert.match(html, /RITM0012345/);
+  assert.match(html, /In Progress/);
+  assert.match(html, /Aggiorna da file XLSX/);
+  assert.match(html, /Non ci sono aggiornamenti da fare\. Il file presente in cartella è meno recente \(o uguale\) all(?:'|&#x27;)ultimo importato\./);
+  assert.match(html, /Importa altro file XLSX/);
+  assert.match(html, /Aggiorna da ServiceNow/);
+  assert.match(html, /Seleziona file XLSX esportato da ServiceNow/);
+  assert.match(html, /Timeline modifiche/);
+});

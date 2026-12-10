@@ -1,4 +1,32 @@
 {
+  "sogeiTicketUrlBase": "",
+  "groupCardFilters": {
+    "L1": { "assignment_group": "Assistenza Nova L1 ADS", "internal_group": "", "distributor": "" },
+    "L2": { "assignment_group": "Assistenza Nova L2 ADS", "internal_group": "", "distributor": "" },
+    "L3": { "assignment_group": "Assistenza Nova L2 ADS", "internal_group": "Nova L3 ADS", "distributor": "" }
+  },
+  "groupCardFilterModes": {
+    "L1": { "assignment_group": "equals", "internal_group": "equals", "distributor": "equals" },
+    "L2": { "assignment_group": "equals", "internal_group": "equals", "distributor": "equals" },
+    "L3": { "assignment_group": "equals", "internal_group": "equals", "distributor": "equals" }
+  },
+  "azureDevOps": {
+    "projectUrl": "",
+    "workItemType": "Bug",
+    "fieldMappings": {
+      "title": "System.Title",
+      "reproSteps": "Microsoft.VSTS.TCM.ReproSteps",
+      "severity": "Microsoft.VSTS.Common.Severity",
+      "tags": "System.Tags"
+    },
+    "tags": "SERVICE_NOW, PRESIDIO_NOVA",
+    "severityMapping": {
+      "1": "2 - High",
+      "2": "3 - Medium",
+      "3": "4 - Low",
+      "4": "4 - Low"
+    }
+  },
   "thresholds": {
     "inactiveAfterHours": 24,
     "waitingL3AfterHours": 24,

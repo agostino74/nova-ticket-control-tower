@@ -34,6 +34,30 @@ test("legacy status migrates to L2 status without inferring ServiceNow status", 
     );
     INSERT INTO ticket_events (id, ticket_id, event_type, from_status, to_status, description, actor, created_at)
     VALUES (1, 1, 'transition', 'escalated_l3', 'awaiting_l2_verification', 'Soluzione L3 comunicata', 'Operatore L2', '${stamp}');
+
+    CREATE TABLE servicenow_snapshot_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      imported_at TEXT,
+      record_count INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO servicenow_snapshot_state (id, imported_at, record_count)
+    VALUES (1, '${stamp}', 0);
+
+    CREATE TABLE servicenow_queue_snapshot (
+      sys_id TEXT PRIMARY KEY,
+      number TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      opened_at TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      state TEXT NOT NULL,
+      requester TEXT NOT NULL DEFAULT '',
+      assignment_group TEXT NOT NULL,
+      internal_group TEXT NOT NULL DEFAULT '',
+      distributor TEXT NOT NULL DEFAULT '',
+      assigned_to TEXT NOT NULL,
+      contracts_ci TEXT NOT NULL DEFAULT ''
+    );
   `);
 
   migrateDatabase(db);
@@ -41,6 +65,7 @@ test("legacy status migrates to L2 status without inferring ServiceNow status", 
   const ticket = db.prepare("SELECT * FROM tickets WHERE id = 1").get() as Record<string, unknown>;
   assert.equal(ticket.l2_monitoring_status, "awaiting_l2_verification");
   assert.equal(ticket.servicenow_status, "Not imported");
+  assert.equal(ticket.distributor, "");
   assert.equal(ticket.status_since, stamp);
   assert.equal(ticket.last_activity_at, stamp);
   assert.equal(ticket.next_action, "Eseguire retest");
@@ -53,5 +78,14 @@ test("legacy status migrates to L2 status without inferring ServiceNow status", 
   assert.equal(event.to_l2_monitoring_status, "awaiting_l2_verification");
   assert.equal("from_status" in event, false);
   assert.equal("to_status" in event, false);
+  const snapshotColumns = new Set(
+    (db.pragma("table_info(servicenow_snapshot_state)") as Array<{ name: string }>).map((column) => column.name),
+  );
+  assert.equal(snapshotColumns.has("source_file_name"), true);
+  assert.equal(snapshotColumns.has("source_file_modified_at"), true);
+  const queueColumns = new Set(
+    (db.pragma("table_info(servicenow_queue_snapshot)") as Array<{ name: string }>).map((column) => column.name),
+  );
+  assert.equal(queueColumns.has("urgency"), true);
   db.close();
 });

@@ -6,18 +6,21 @@ import { after, before, test } from "node:test";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
+import { loginTestOperator, testOperatorEnv } from "../testOperatorSession";
 import type { NextActionStatus, Ticket, TicketEvent } from "@nova/shared";
 
 type TicketDetail = Ticket & { events: TicketEvent[] };
 
 const db = openDatabase(":memory:");
 seedDatabase(db);
-const server: Server = createApp(db).listen(0);
+const server: Server = createApp(db, testOperatorEnv).listen(0);
 let baseUrl = "";
+let operatorCookie = "";
 
 before(async () => {
   await once(server, "listening");
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  operatorCookie = await loginTestOperator(baseUrl);
 });
 
 after(() => {
@@ -28,7 +31,7 @@ after(() => {
 async function request<T>(path: string, method: string, body?: unknown) {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: operatorCookie },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { response, data: await response.json() as T };

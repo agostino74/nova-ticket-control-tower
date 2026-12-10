@@ -14,6 +14,7 @@ export const TICKET_STATUSES = [
 ] as const;
 
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
+export type TicketSource = "demo" | "manual" | "servicenow" | "superseded";
 export type VerificationOutcome = "OK" | "KO";
 export type NextActionStatus = "regular" | "overdue" | "missing" | "incomplete";
 export type SlaLevel = "Critical" | "High" | "Medium" | "Low";
@@ -80,6 +81,7 @@ export const ALLOWED_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
 
 export interface Ticket {
   id: number;
+  source: TicketSource;
   sys_id: string;
   number: string;
   title: string;
@@ -88,6 +90,10 @@ export interface Ticket {
   nova_module: string;
   function_name: string;
   reporter: string;
+  assignment_group: string;
+  internal_group: string;
+  distributor: string;
+  contracts_ci: string;
   opened_at: string;
   category: string;
   subcategory: string;
@@ -97,6 +103,7 @@ export interface Ticket {
   priority: string;
   severity: string;
   l2_assignee: string;
+  servicenow_assigned_to: string;
   l3_group: string | null;
   escalated_at: string | null;
   ado_id: string | null;
@@ -112,6 +119,54 @@ export interface Ticket {
   last_activity_at: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ServiceNowRequestSnapshot {
+  sys_id: string;
+  number: string;
+  title: string;
+  description: string;
+  opened_at: string;
+  priority: string;
+  urgency: string;
+  state: string;
+  requester: string;
+  assignment_group: string;
+  internal_group: string;
+  distributor: string;
+  assigned_to: string;
+  contracts_ci: string;
+}
+
+export interface ServiceNowSnapshotResponse {
+  imported_at: string | null;
+  record_count: number;
+  records: ServiceNowRequestSnapshot[];
+}
+
+export interface ServiceNowSnapshotChange {
+  id: number;
+  sys_id: string;
+  number: string;
+  change_type: "created" | "updated";
+  field_name: string | null;
+  old_value: string | null;
+  new_value: string | null;
+}
+
+export interface ServiceNowImportBatch {
+  id: number;
+  imported_at: string;
+  source: "xlsx" | "service_now_api";
+  record_count: number;
+  created_count: number;
+  changed_count: number;
+  changes: ServiceNowSnapshotChange[];
+}
+
+export interface ServiceNowImportHistoryResponse {
+  imports: ServiceNowImportBatch[];
+  total: number;
 }
 
 export interface ClosedTicketHistoryEntry {
@@ -172,6 +227,10 @@ export interface OperationalSummary {
 }
 
 export interface OperationalConfiguration {
+  sogeiTicketUrlBase: string;
+  groupCardFilters: OperationalGroupCardFilters;
+  groupCardFilterModes: OperationalGroupCardFilterModes;
+  azureDevOps: AzureDevOpsConfiguration;
   thresholds: {
     inactiveAfterHours: number;
     waitingL3AfterHours: number;
@@ -181,6 +240,41 @@ export interface OperationalConfiguration {
   };
   attentionScoreWeights: Record<MonitoringFlag, number>;
   updatedAt: string | null;
+}
+
+export interface OperationalGroupCardFilter {
+  assignment_group: string;
+  internal_group: string;
+  distributor: string;
+}
+
+export type OperationalGroupFilterMode = "equals" | "not_null" | "or" | "and";
+
+export interface OperationalGroupFilterModes {
+  assignment_group: OperationalGroupFilterMode;
+  internal_group: OperationalGroupFilterMode;
+  distributor: OperationalGroupFilterMode;
+}
+
+export type OperationalGroupCardFilters = Record<"L1" | "L2" | "L3", OperationalGroupCardFilter>;
+export type OperationalGroupCardFilterModes = Record<"L1" | "L2" | "L3", OperationalGroupFilterModes>;
+
+export interface AzureDevOpsConfiguration {
+  projectUrl: string;
+  workItemType: string;
+  fieldMappings: {
+    title: string;
+    reproSteps: string;
+    severity: string;
+    tags: string;
+  };
+  tags: string;
+  severityMapping: {
+    "1": string;
+    "2": string;
+    "3": string;
+    "4": string;
+  };
 }
 
 export interface OperationalConfigurationEvent {

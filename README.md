@@ -1,6 +1,6 @@
 # NOVA Ticket Control Tower
 
-Control Tower locale per aiutare il team di Gestione Applicativa L2 a gestire la coda, le prossime azioni, i controlli e i retest. ServiceNow resta il sistema ufficiale: l'MVP mantiene una vista operativa locale e uno storico append-only, ma non è collegato a ServiceNow reale né aggiorna sistemi esterni.
+Control Tower locale per aiutare il team di Gestione Applicativa L2 a gestire la coda, le prossime azioni, i controlli e i retest. ServiceNow resta il sistema ufficiale: l'app mantiene una vista operativa locale e uno storico append-only; l'import XLSX aggiorna la coda operativa mantenendo distinti stato ServiceNow e workflow L2.
 
 ## Architettura e repository
 
@@ -16,7 +16,7 @@ data/        Database SQLite locale (creato all'avvio)
 docs/        Documentazione funzionale e architetturale
 ```
 
-Il modello distingue `servicenow_status` da `l2_monitoring_status`; le transizioni operative L2 e la timeline sono gestite dal backend. I calcoli di monitoraggio sono eseguiti esclusivamente dal backend. Il confine `ServiceNowAdapter` è un'interfaccia, non un'integrazione attiva.
+Il modello distingue `servicenow_status` da `l2_monitoring_status`; le transizioni operative L2 e la timeline sono gestite dal backend. I calcoli di monitoraggio sono eseguiti esclusivamente dal backend. I ticket importati alimentano le code e i KPI operativi; i KPI SLA DEMO non sono applicati ai record importati perché il file non contiene i dati SLA.
 
 ## Prerequisiti e installazione
 
@@ -68,6 +68,74 @@ La configurazione del monitoraggio è in `apps/api/config/monitoring.demo.json`.
 
 Il seed in `apps/api/src/db/seed.ts` contiene esempi sintetici per SLA superato/a rischio, azione scaduta, pianificazione mancante/incompleta, attesa L3, verifica L2, retest odierno, verifica KO e ticket regolare. Alcuni ticket sono assegnati all'operatore demo Agostino Di Meglio, altri a operatori differenti per provare il filtro personale. Non inserire dati reali o sensibili nel DB demo.
 
+## Snapshot ServiceNow in sola lettura
+
+La pagina **Coda ServiceNow** importa l'esportazione XLSX `sc_req_item` e aggiorna sia lo snapshot sia la Control Tower operativa. Viene letto il primo foglio. Sono richieste le colonne `Numero`, `Priorità`, `Urgenza`, `Stato`, `Breve descrizione` e `Aperto`; le altre colonne usate (`Requester`, `Gruppo assegnatario`, `Gruppo Interno`, `Assegnato a`, `Descrizione`, `Contratti CI`) sono facoltative e le colonne aggiuntive vengono ignorate. Urgenza viene mantenuta distinta da Impatto e Priorità ed è il valore usato per calcolare la Severity su Azure DevOps. Il gruppo assegnatario identifica la coda L1/L2, mentre il gruppo interno è il sottogruppo L3. I nuovi ticket entrano in stato L2 "Da prendere in carico"; lo stato ServiceNow resta separato. L'importazione valida il file prima di sostituire i ticket demo visibili; in caso di errore o duplicati, i dati precedenti restano disponibili. Il limite è 15 MB e 5.000 ticket.
+
+L'import XLSX aggiorna i ticket importati per numero ServiceNow, senza cancellare la timeline locale. I ticket non più presenti nell'ultimo XLSX vengono archiviati dalla vista operativa; i dati demo sono nascosti e conservati nel DB per preservare le relazioni storiche. Le soglie SLA sono DEMO e non vengono applicate ai ticket importati, perché l'esportazione non include gli SLA.
+
+In **Coda ServiceNow**, **Aggiorna da file XLSX** cerca nella cartella `Downloads` dell'utente che esegue l'API i file `sc_req_item.xlsx` e `sc_req_item (N).xlsx`, seleziona il più recente in base alla data di modifica e lo importa solo se è più recente dell'ultimo file importato. Nome e data dell'ultimo XLSX importato vengono salvati nel database, così il confronto resta valido dopo il riavvio. Se la cartella è diversa da quella predefinita (ad esempio per un reindirizzamento OneDrive), impostare `SERVICENOW_DOWNLOADS_DIR` sul backend e riavviare l'API. Il pulsante **Importa altro file XLSX…** mantiene l'importazione manuale.
+
+È disponibile anche l'import manuale tramite Table API `sc_req_item`, con filtro `assignment_group=0f781789c3bc971020843b577a013135^u_tgroupISEMPTY`. Questa modalità richiede la configurazione backend seguente:
+
+Configurare il backend con:
+
+- `SERVICENOW_INSTANCE_URL`: origine HTTPS dell'istanza, ad esempio `https://istanza.service-now.com`
+- `SERVICENOW_BEARER_TOKEN`: token OAuth iniettato al processo backend tramite il secret store locale, mai nel repository o nel frontend
+- `SERVICENOW_ASSIGNMENT_GROUP_ID`: sys_id del gruppo, opzionale; il default corrisponde al filtro sopra
+
+Il token deve avere permessi di sola lettura limitati ai record/campi necessari. Il backend non invia richieste di modifica a ServiceNow. Dopo aver configurato le variabili e riavviato l'API, selezionare **Aggiorna da ServiceNow**. Il token è usato solo lato server; se scade o viene revocato, l'import segnala l'errore e conserva l'ultimo snapshot riuscito. L'app non esegue il rinnovo OAuth automatico.
+
+Lo snapshot mostra i valori ServiceNow senza dedurre stati NOVA o applicare gli SLA DEMO. La corrispondenza con il workflow e gli SLA operativi va validata prima di inserirli nella Control Tower.
+
+## Creazione work item Azure DevOps
+
+I ticket ServiceNow importati possono essere inviati ad Azure DevOps dal dettaglio ticket. La pagina **Impostazioni** consente di configurare l'URL del progetto, il tipo work item, i riferimenti dei campi DevOps, i tag e la mappatura Urgenza → Severity. I valori iniziali sono:
+
+- Breve descrizione → `System.Title`
+- Descrizione → `Microsoft.VSTS.TCM.ReproSteps`
+- Urgenza 1/2/3/4 → Severity `2 - High` / `3 - Medium` / `4 - Low` / `4 - Low`
+- Tag `SERVICE_NOW`, `PRESIDIO_NOVA` e il numero RITM del ticket
+
+### Configurazione locale su Windows
+
+Per una prova sul proprio PC, aprire PowerShell nella cartella del progetto, scegliere le credenziali dell'app e avviare tutto dallo stesso terminale:
+
+```powershell
+$env:CONTROL_TOWER_USERNAME = Read-Host "Scegli un nome utente per l'app"
+$env:CONTROL_TOWER_OPERATOR_NAME = Read-Host "Nome e cognome dell'operatore"
+$securePassword = Read-Host "Scegli una password per l'app" -AsSecureString
+$env:CONTROL_TOWER_PASSWORD = [System.Net.NetworkCredential]::new("", $securePassword).Password
+npm run dev
+```
+
+Le variabili valgono solo per quel terminale e i processi avviati da esso. Se l'app è già in esecuzione, fermarla con `Ctrl+C` e riavviarla dopo aver impostato le variabili. Per renderle persistenti sul PC, aprire **Modifica le variabili d'ambiente per l'account**, aggiungerle in **Variabili utente** e riaprire il terminale prima di riavviare l'API. Non inserire password o PAT nel codice, in chat o nel repository.
+
+### Configurazione backend
+
+Configurare queste variabili nell'ambiente del processo API e riavviarlo:
+
+- `CONTROL_TOWER_USERNAME` e `CONTROL_TOWER_PASSWORD`: credenziali dell'account operatore locale per accedere all'intera applicazione; la sessione dura 8 ore
+- `CONTROL_TOWER_OPERATOR_NAME`: nome e cognome mostrati nell'header dopo il login; se omesso viene mostrato lo username
+- `AZURE_DEVOPS_PAT`: PAT con i permessi minimi necessari per creare work item nel progetto; richiesto solo per l'invio ad Azure DevOps
+
+La pagina **Impostazioni** salva i parametri del work item (URL del progetto, tipo, mappatura dei campi, tag e severity). Questi valori vengono usati quando si crea l'item, ma non configurano né verificano il PAT: l'autenticazione DevOps usa `AZURE_DEVOPS_PAT` fornito al backend. Il PAT non va inserito nelle Impostazioni, nel repository o nel browser.
+
+Per un avvio locale da PowerShell, impostare il PAT nel terminale da cui verrà avviata l'app (il valore non viene mostrato durante l'inserimento):
+
+```powershell
+$securePat = Read-Host "Inserisci il PAT Azure DevOps" -AsSecureString
+$env:AZURE_DEVOPS_PAT = [System.Net.NetworkCredential]::new("", $securePat).Password
+if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_PAT)) { "PAT mancante" } else { "PAT configurato" }
+npm run dev
+```
+
+Se l'app è già in esecuzione, fermarla con `Ctrl+C` e riavviarla dopo aver impostato la variabile. Il login protegge tutte le API applicative; `/api/health` e gli endpoint di autenticazione restano pubblici. Dopo l'accesso e la configurazione del PAT, la creazione DevOps è disponibile sui ticket provenienti da ServiceNow. Prima dell'invio, configurare in Impostazioni un URL progetto HTTPS come `https://dev.azure.com/organizzazione/progetto`.
+
+**Modello richiesto per la distribuzione multi-operatore:** ogni operatore dovrà accedere con la propria identità aziendale e associare il proprio PAT Azure DevOps. Questa funzionalità, incluso l'SSO, verrà implementata prima della messa online tramite VPN, dopo aver definito l'indirizzo pubblico dell'applicativo.
+
+L'ID viene salvato nel campo locale **ID Azure DevOps** e il collegamento è registrato per ticket e target. I doppi invii sono bloccati; se la connessione cade dopo l'invio e l'esito è incerto, verificare Azure DevOps prima di riprovare. Attualmente è configurato un target; la tabella dei collegamenti distingue i target per consentire l'estensione futura a più organizzazioni.
+
 ## Workflow L2
 
 Il flusso operativo è: nuovo ticket → presa in carico e analisi L2 → eventuale escalation L3 → soluzione L3 → attesa verifica L2 → retest/verifica → esito OK o KO → chiusura o nuova analisi/escalation. **ServiceNow Resolved non significa verifica L2 completata**: il ticket rimane in attesa di verifica. La chiusura è consentita soltanto dopo una verifica L2 registrata con esito OK. Vedere [docs/L2_WORKFLOW.md](docs/L2_WORKFLOW.md).
@@ -82,10 +150,13 @@ Il flusso operativo è: nuovo ticket → presa in carico e analisi L2 → eventu
 
 ## Limitazioni MVP
 
-- Nessuna connessione a ServiceNow reale e nessuna sincronizzazione; ServiceNowAdapter è solo un confine architetturale futuro.
-- Nessuna autenticazione o autorizzazione: l'operatore demo è una configurazione locale, non un'identità verificata.
+- Nessuna sincronizzazione automatica con ServiceNow; l'aggiornamento avviene importando un XLSX o richiedendo manualmente la Table API.
+- Autenticazione locale a operatore singolo; non sono previsti account multipli o ruoli.
+- Il login condiviso e il PAT backend non associano ogni operatore alla propria identità Azure DevOps. La distribuzione multi-operatore dovrà integrare SSO aziendale, autorizzazioni, audit per utente e custodia sicura dei PAT personali.
 - Dati e timeline sono locali su SQLite; evidenze sono riferimenti testuali, non file allegati.
-- Nessuna integrazione Azure DevOps, notifiche, email, Teams, Power BI o deployment cloud.
+- Nessuna sincronizzazione di modifiche o stati NOVA verso ServiceNow; l'import è manuale e in sola lettura.
+- Nessuna sincronizzazione bidirezionale con Azure DevOps; i work item vengono creati su richiesta e i successivi aggiornamenti non vengono sincronizzati.
+- Nessuna integrazione notifiche, email, Teams, Power BI o deployment cloud.
 - Le soglie SLA sono DEMO e richiedono validazione organizzativa prima di un uso operativo reale.
 
 Per i dettagli tecnici vedere [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

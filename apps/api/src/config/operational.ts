@@ -23,7 +23,111 @@ const weightsSchema = z.object({
   planning_incomplete: weight,
 }).strict();
 
+const groupCardFilterSchema = z.object({
+  assignment_group: z.string().trim().max(255),
+  internal_group: z.string().trim().max(255),
+  distributor: z.string().trim().max(255),
+}).strict();
+const groupCardFilterModesSchema = z.object({
+  assignment_group: z.enum(["equals", "not_null", "or", "and"]),
+  internal_group: z.enum(["equals", "not_null", "or", "and"]),
+  distributor: z.enum(["equals", "not_null", "or", "and"]),
+}).strict();
+const defaultGroupCardFilterModes = {
+  L1: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+  L2: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+  L3: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+} as const;
+
+function isAzureDevOpsProjectUrl(value: string): boolean {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    const pathParts = url.pathname.split("/").filter(Boolean);
+    const isDevOpsHost = url.hostname === "dev.azure.com" || url.hostname.endsWith(".visualstudio.com");
+    const expectedPathParts = url.hostname === "dev.azure.com" ? 2 : 1;
+    return url.protocol === "https:"
+      && isDevOpsHost
+      && pathParts.length === expectedPathParts
+      && !url.username
+      && !url.password
+      && !url.search
+      && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+const fieldReference = z.string().trim().min(1).max(128).regex(
+  /^[A-Za-z][A-Za-z0-9_.]*$/,
+  "Inserire un riferimento campo Azure DevOps valido.",
+);
+
 const operationalConfigSchema = z.object({
+  sogeiTicketUrlBase: z.string().trim().max(2048).default("").refine(
+    (value) => value === "" || /^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*)?\/?$/i.test(value),
+    "Inserire un URL base http o https valido senza query o frammento.",
+  ),
+  groupCardFilters: z.object({
+    L1: groupCardFilterSchema,
+    L2: groupCardFilterSchema,
+    L3: groupCardFilterSchema,
+  }).strict().default({
+    L1: { assignment_group: "Assistenza Nova L1 ADS", internal_group: "", distributor: "" },
+    L2: { assignment_group: "Assistenza Nova L2 ADS", internal_group: "", distributor: "" },
+    L3: { assignment_group: "Assistenza Nova L2 ADS", internal_group: "Nova L3 ADS", distributor: "" },
+  }),
+  groupCardFilterModes: z.object({
+    L1: groupCardFilterModesSchema,
+    L2: groupCardFilterModesSchema,
+    L3: groupCardFilterModesSchema,
+  }).strict().default(defaultGroupCardFilterModes),
+  azureDevOps: z.object({
+    projectUrl: z.string().trim().max(2048).default("").refine(
+      isAzureDevOpsProjectUrl,
+      "Inserire l'URL HTTPS del progetto Azure DevOps (https://dev.azure.com/organizzazione/progetto).",
+    ),
+    workItemType: z.string().trim().min(1).max(64).default("Bug"),
+    fieldMappings: z.object({
+      title: fieldReference.default("System.Title"),
+      reproSteps: fieldReference.default("Microsoft.VSTS.TCM.ReproSteps"),
+      severity: fieldReference.default("Microsoft.VSTS.Common.Severity"),
+      tags: fieldReference.default("System.Tags"),
+    }).strict().default({
+      title: "System.Title",
+      reproSteps: "Microsoft.VSTS.TCM.ReproSteps",
+      severity: "Microsoft.VSTS.Common.Severity",
+      tags: "System.Tags",
+    }),
+    tags: z.string().trim().max(512).default("SERVICE_NOW, PRESIDIO_NOVA"),
+    severityMapping: z.object({
+      "1": z.string().trim().min(1).max(64).default("2 - High"),
+      "2": z.string().trim().min(1).max(64).default("3 - Medium"),
+      "3": z.string().trim().min(1).max(64).default("4 - Low"),
+      "4": z.string().trim().min(1).max(64).default("4 - Low"),
+    }).strict().default({
+      "1": "2 - High",
+      "2": "3 - Medium",
+      "3": "4 - Low",
+      "4": "4 - Low",
+    }),
+  }).strict().default({
+    projectUrl: "",
+    workItemType: "Bug",
+    fieldMappings: {
+      title: "System.Title",
+      reproSteps: "Microsoft.VSTS.TCM.ReproSteps",
+      severity: "Microsoft.VSTS.Common.Severity",
+      tags: "System.Tags",
+    },
+    tags: "SERVICE_NOW, PRESIDIO_NOVA",
+    severityMapping: {
+      "1": "2 - High",
+      "2": "3 - Medium",
+      "3": "4 - Low",
+      "4": "4 - Low",
+    },
+  }),
   thresholds: z.object({
     inactiveAfterHours: z.number().finite().min(0).max(720),
     waitingL3AfterHours: z.number().finite().min(0).max(720),
@@ -32,7 +136,21 @@ const operationalConfigSchema = z.object({
     retestOverdueGraceHours: z.number().finite().min(0).max(720),
   }).strict(),
   attentionScoreWeights: weightsSchema,
-}).strict();
+}).strict().superRefine((configuration, context) => {
+  for (const group of ["L1", "L2", "L3"] as const) {
+    for (const field of ["assignment_group", "internal_group", "distributor"] as const) {
+      const mode = configuration.groupCardFilterModes[group][field];
+      const value = configuration.groupCardFilters[group][field];
+      if ((mode === "or" || mode === "and") && !value.split(/[,\n]+/).some((term) => term.trim())) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["groupCardFilters", group, field],
+          message: "Inserire almeno un valore per gli operatori OR e AND.",
+        });
+      }
+    }
+  }
+});
 
 export type OperationalConfigValues = z.infer<typeof operationalConfigSchema>;
 

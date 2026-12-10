@@ -19,22 +19,22 @@ SQLite (better-sqlite3)
 
 ## Dati e separazione di responsabilità
 
-Lo stato ServiceNow (`servicenow_status`) e lo stato operativo L2 (`l2_monitoring_status`) sono campi distinti. Nell'MVP i dati ServiceNow sono sintetici/locali e gli stati possono essere rappresentati dai fixture demo; non esiste sincronizzazione con un'istanza ServiceNow.
+Lo stato ServiceNow (`servicenow_status`) riporta lo stato del sistema di origine. Lo stato operativo L2 (`l2_monitoring_status`) segue il workflow locale. Il database può contenere dati demo e dati acquisiti da ServiceNow con import espliciti.
 
 Gli SLA in `apps/api/config/monitoring.demo.json` sono esclusivamente DEMO e read-only nell'interfaccia. Le soglie e i pesi di attenzione sono invece regole operative interne L2, inizializzate da `apps/api/config/operational.demo.json` e poi persistite in SQLite (`application_configuration`); ogni modifica salva i valori precedenti e nuovi in `configuration_events`. La priorità interna è la somma deterministica dei pesi dei flag attivi e non modifica priorità o severity ServiceNow. I limiti validati e mostrati all'operatore sono 0–720 ore per le soglie di attesa/inattività/retest, 0–168 ore per l'anticipo promemoria e 0–1000 punti per ciascun peso.
 
-La chiusura L2 è vincolata al workflow e richiede una verifica documentata con esito OK. Le scritture correlate a timeline, attività, verifiche e transizioni avvengono nell'API, non nel browser.
+La chiusura manuale L2 richiede una verifica documentata con esito OK. L'API salva attività, verifiche e transizioni insieme agli eventi correlati. L'import XLSX registra anche eventuali chiusure e riaperture dichiarate da ServiceNow con eventi dedicati. Vedi [Workflow operativo L2](L2_WORKFLOW.md).
 
-## Confine futuro ServiceNow
+## Acquisizione ServiceNow
 
-`apps/api/src/services/servicenow/adapter.ts` definisce i tipi e l'interfaccia `ServiceNowAdapter`, senza dipendenze SDK, trasporto HTTP, credenziali o endpoint specifici. Al momento espone soltanto il contratto di recupero per numero ticket; non è collegato a `createApp` e non viene usato per effettuare richieste remote.
+- **Table API.** `POST /api/servicenow/queue/snapshot/import` legge via HTTPS una coda filtrata per gruppo assegnatario. L'adapter richiede i soli campi selezionati e carica tutte le pagine prima di persistere lo snapshot. La scrittura locale comprende snapshot, lotto e variazioni osservate. Instance URL, gruppo e bearer token sono configurati sul backend.
+- **XLSX.** `POST /api/servicenow/queue/snapshot/import-xlsx` riceve un file dal browser. `POST /api/servicenow/queue/snapshot/import-latest-download` legge il file compatibile più recente nella cartella Downloads del processo API, configurabile tramite `SERVICENOW_DOWNLOADS_DIR`. Dopo la validazione, una singola transazione aggiorna snapshot, storico import e ticket operativi NOVA. I ticket aperti assenti dall'ultimo XLSX escono dalla coda e quelli chiusi restano consultabili nello storico.
+- **Consultazione.** `GET /api/servicenow/queue/snapshot` restituisce lo snapshot corrente. `GET /api/servicenow/queue/snapshot/history` espone i lotti paginati e le variazioni registrate. Le due modalità d'import scrivono nello stesso snapshot. La coda operativa NOVA viene aggiornata dall'XLSX.
 
-TODO, da definire con i referenti e la documentazione della futura istanza prima di qualsiasi implementazione:
+Gli aggiornamenti sono avviati dall'operatore. ServiceNow è la fonte ufficiale e la connessione applicativa opera in sola lettura. I parametri di avvio e i formati di import sono nel [README](../README.md#snapshot-servicenow-in-sola-lettura).
 
-- recuperare i ticket assegnati al gruppo L2;
-- recuperare il dettaglio di un singolo ticket;
-- sincronizzare lo stato ServiceNow e i campi autorizzati;
-- recuperare aggiornamenti e work notes secondo le policy concordate;
-- valutare l'eventuale aggiornamento verso ServiceNow, con autorizzazioni e tracciabilità definite.
+## Sessioni operatore e Azure DevOps
 
-Non sono assunti né documentati endpoint, credenziali, tabelle o API della specifica istanza. **ServiceNow reale non è collegato nell'MVP.**
+Express protegge le route applicative con una sessione operatore. Gli endpoint di autenticazione e `GET /api/health` sono pubblici. L'account locale è configurato sul backend. La sessione dura 8 ore, usa un cookie `HttpOnly` con `SameSite=Strict` ed è mantenuta in memoria fino al riavvio del processo.
+
+`POST /api/tickets/:id/devops` crea su richiesta un work item per un ticket ServiceNow importato. Il backend usa il PAT di processo e la configurazione operativa del progetto, dei campi e della mappatura Urgenza → Severity. Prima della chiamata remota registra una prenotazione SQLite per ticket e target. Un successo salva ID e URL del work item. Un esito incerto richiede una verifica in Azure DevOps e blocca un nuovo invio tramite la stessa route. La configurazione è descritta nel [README](../README.md#creazione-work-item-azure-devops).

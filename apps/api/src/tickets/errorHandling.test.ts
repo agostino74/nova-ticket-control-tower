@@ -9,15 +9,18 @@ import { after, before, test } from "node:test";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
+import { loginTestOperator, testOperatorEnv } from "../testOperatorSession";
 
 const db = openDatabase(":memory:");
 seedDatabase(db);
-const server: Server = createApp(db).listen(0);
+const server: Server = createApp(db, testOperatorEnv).listen(0);
 let baseUrl = "";
+let operatorCookie = "";
 
 before(async () => {
   await once(server, "listening");
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  operatorCookie = await loginTestOperator(baseUrl);
 });
 
 after(() => {
@@ -28,7 +31,7 @@ after(() => {
 async function request(pathname: string, method = "GET", body?: unknown) {
   const response = await fetch(`${baseUrl}${pathname}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: operatorCookie },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { response, data: await response.json() as Record<string, unknown> };
@@ -76,7 +79,7 @@ test("disallowed transitions and malformed input return clear client errors", as
 
   const malformed = await fetch(`${baseUrl}/api/tickets`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: operatorCookie },
     body: "{",
   });
   assert.equal(malformed.status, 400);
@@ -140,14 +143,16 @@ test("database open failure is surfaced before the API can start", () => {
 test("a database failure returns a server error and does not masquerade as an empty result", async () => {
   const unavailableDb = openDatabase(":memory:");
   seedDatabase(unavailableDb);
-  const unavailableServer = createApp(unavailableDb).listen(0);
+  const unavailableServer = createApp(unavailableDb, testOperatorEnv).listen(0);
   await once(unavailableServer, "listening");
   unavailableDb.close();
   const address = unavailableServer.address() as AddressInfo;
   const originalConsoleError = console.error;
   console.error = () => {};
   try {
-    const response = await fetch(`http://127.0.0.1:${address.port}/api/dashboard/summary`);
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/dashboard/summary`, {
+      headers: { cookie: operatorCookie },
+    });
     assert.equal(response.status, 500);
     assert.equal((await response.json() as { error: string }).error, "Errore interno del server.");
   } finally {

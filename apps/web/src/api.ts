@@ -17,6 +17,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (error) {
     throw new Error("La risposta API non è valida.", { cause: error });
   }
+  if (response.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {
+    window.dispatchEvent(new Event("nova:operator-session-expired"));
+  }
   if (!response.ok) throw new Error(payload.error ?? `Errore HTTP ${response.status}`);
   return payload;
 }

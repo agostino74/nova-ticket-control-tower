@@ -83,11 +83,11 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
           sys_id, number, title, description, site, nova_module, function_name, reporter,
           opened_at, category, subcategory, environment, impact, urgency, priority, severity,
           l2_assignee, sla_due_at, servicenow_status, l2_monitoring_status,
-          status_since, last_activity_at, created_at, updated_at
+          status_since, last_activity_at, created_at, updated_at, source
         ) VALUES (
           @sys_id, @number, @title, @description, @site, @nova_module, @function_name, @reporter,
           @opened_at, @category, @subcategory, @environment, @impact, @urgency, @priority, @severity,
-          @l2_assignee, @sla_due_at, @servicenow_status, 'new', @now, @now, @now, @now
+          @l2_assignee, @sla_due_at, @servicenow_status, 'new', @now, @now, @now, @now, 'manual'
         )
       `).run({
         ...input,
@@ -117,7 +117,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
   app.patch("/api/tickets/:id", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
-    const currentTicket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as
+    const currentTicket = db.prepare("SELECT * FROM tickets WHERE id = ? AND source != 'superseded'").get(id) as
       | (Record<string, unknown> & { opened_at: string; priority: string })
       | undefined;
     if (!currentTicket) {
@@ -167,7 +167,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
   app.post("/api/tickets/:id/transitions", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
-    const ticket = db.prepare("SELECT l2_monitoring_status FROM tickets WHERE id = ?").get(id) as { l2_monitoring_status: TicketStatus } | undefined;
+    const ticket = db.prepare("SELECT l2_monitoring_status FROM tickets WHERE id = ? AND source != 'superseded'").get(id) as { l2_monitoring_status: TicketStatus } | undefined;
     if (!ticket) return res.status(404).json({ error: "Ticket non trovato." });
     const input = transitionInput.parse(req.body);
     if (!ALLOWED_TRANSITIONS[ticket.l2_monitoring_status].includes(input.to_l2_monitoring_status)) {
@@ -204,7 +204,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
   app.post("/api/tickets/:id/verifications", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
-    const ticket = db.prepare("SELECT l2_monitoring_status FROM tickets WHERE id = ?").get(id) as { l2_monitoring_status: TicketStatus } | undefined;
+    const ticket = db.prepare("SELECT l2_monitoring_status FROM tickets WHERE id = ? AND source != 'superseded'").get(id) as { l2_monitoring_status: TicketStatus } | undefined;
     if (!ticket) return res.status(404).json({ error: "Ticket non trovato." });
     if (ticket.l2_monitoring_status !== "awaiting_l2_verification" && ticket.l2_monitoring_status !== "retest_planned") {
       return res.status(409).json({ error: "La verifica è consentita solo per ticket in attesa verifica L2 o con retest pianificato." });
@@ -241,7 +241,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
   app.get("/api/tickets/:id/events", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
-    if (!db.prepare("SELECT id FROM tickets WHERE id = ?").get(id)) {
+    if (!db.prepare("SELECT id FROM tickets WHERE id = ? AND source != 'superseded'").get(id)) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
     const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at ASC, id ASC").all(id);

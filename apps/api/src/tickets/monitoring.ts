@@ -4,6 +4,7 @@ import type {
   MonitoredTicket,
   NextActionStatus,
   OperationalConfiguration,
+  SlaMetrics,
   Ticket,
   VerificationOutcome,
 } from "@nova/shared";
@@ -64,7 +65,20 @@ export function monitorTicket(
   config: OperationalConfigValues = getDefaultOperationalConfiguration(),
 ): MonitoredTicket {
   const nextActionStatus = classifyNextAction(ticket, now);
-  const sla = evaluateSla(ticket, now);
+  const sla: SlaMetrics = ticket.source === "servicenow"
+    ? {
+      mode: MONITORING_CONFIG.mode,
+      configured: false,
+      level: null,
+      target_hours: null,
+      elapsed_hours: null,
+      remaining_hours: null,
+      consumed_percent: null,
+      due_at: null,
+      at_risk: false,
+      breached: false,
+    }
+    : evaluateSla(ticket, now);
   const lastActivityAt = Date.parse(ticket.last_activity_at);
   const inactiveAfterMs = config.thresholds.inactiveAfterHours * 60 * 60 * 1000;
   const statusSince = Date.parse(ticket.status_since);

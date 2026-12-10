@@ -1,9 +1,8 @@
-import type { MonitoredTicket, OperationalSummary } from "@nova/shared";
+import type { MonitoredTicket } from "@nova/shared";
 import { api } from "./api";
 import { DEMO_OPERATOR, type OperationalFilters } from "./operationalQueue";
 
 export interface OperationalDashboardData {
-  summary: OperationalSummary;
   attentionTickets: MonitoredTicket[];
   allTickets: MonitoredTicket[];
 }
@@ -16,12 +15,11 @@ export async function loadOperationalDashboard(filters: OperationalFilters): Pro
   if (filters.severity) params.set("severity", filters.severity);
   if (filters.monitoringFlag) params.set("monitoring_flag", filters.monitoringFlag);
   const query = params.size ? `?${params.toString()}` : "";
-  const [summary, attentionTickets, allTickets] = await Promise.all([
-    api<OperationalSummary>("/dashboard/summary"),
+  const [attentionTickets, allTickets] = await Promise.all([
     api<MonitoredTicket[]>(`/tickets/attention${query}`),
     api<MonitoredTicket[]>("/tickets"),
   ]);
-  return { summary, attentionTickets, allTickets };
+  return { attentionTickets, allTickets };
 }
 
 export function loadTicketDetail<T>(id: number): Promise<T> {

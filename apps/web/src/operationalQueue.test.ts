@@ -6,32 +6,32 @@ import {
   DEMO_OPERATOR,
   emptyOperationalFilters,
   filterOperationalTickets,
+  getFlowNextAction,
+  getServiceNowStatusCardKey,
   getQueueSection,
+  getSeverityDistribution,
+  getSogeiTicketReference,
+  getTicketCondition,
   groupOperationalTickets,
   sortByOperationalAttention,
+  type OperationalFilters,
 } from "./operationalQueue";
-import { demoOperationalSummary, makeMonitoredTicket } from "./operationalQueue.fixtures";
+import { makeMonitoredTicket } from "./operationalQueue.fixtures";
 
-test("the operational summary and attention queue load from the milestone 3 endpoints", async () => {
+test("the operational queue loads attention and complete ticket lists", async () => {
   const requests: string[] = [];
   const originalFetch = globalThis.fetch;
   const ticket = makeMonitoredTicket(1, { waiting_l2_verification: true }, 20);
   globalThis.fetch = async (input) => {
     const url = String(input);
     requests.push(url);
-    const payload = url.endsWith("/dashboard/summary")
-      ? demoOperationalSummary
-      : url.endsWith("/tickets/attention")
-        ? [ticket]
-        : [ticket];
+    const payload = [ticket];
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   try {
     const result = await loadOperationalDashboard(emptyOperationalFilters());
-    assert.equal(result.summary.open_l2, 1);
     assert.deepEqual(result.attentionTickets.map((item) => item.number), [ticket.number]);
     assert.deepEqual(result.allTickets.map((item) => item.number), [ticket.number]);
-    assert.ok(requests.includes("/api/dashboard/summary"));
     assert.ok(requests.includes("/api/tickets/attention"));
     assert.ok(requests.includes("/api/tickets"));
   } finally {
@@ -69,9 +69,9 @@ test("server-supported filters and the local demo operator are sent to attention
 
 test("attention API errors reject instead of presenting a successful empty queue", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => new Response(
+  globalThis.fetch = async () => new Response(
     JSON.stringify({ error: "API non raggiungibile" }),
-    { status: String(input).includes("/dashboard/summary") ? 200 : 503, headers: { "content-type": "application/json" } },
+    { status: 503, headers: { "content-type": "application/json" } },
   );
   try {
     await assert.rejects(loadOperationalDashboard(emptyOperationalFilters()), /API non raggiungibile/);
@@ -112,7 +112,7 @@ test("filters cover assignee, status, severity, monitoring flag, module, text an
   const mine = makeMonitoredTicket(1, { verification_failed: true }, 40);
   const other = { ...makeMonitoredTicket(2, { verification_failed: true }, 40), l2_assignee: "Altra persona" };
   const closed = { ...makeMonitoredTicket(3), l2_monitoring_status: "closed" as const };
-  const filters = {
+  const filters: OperationalFilters = {
     ...emptyOperationalFilters(),
     l2Assignee: DEMO_OPERATOR,
     l2Status: "awaiting_l2_verification",
@@ -124,14 +124,299 @@ test("filters cover assignee, status, severity, monitoring flag, module, text an
   assert.deepEqual(filterOperationalTickets([mine, other], filters).map((ticket) => ticket.id), [1]);
   assert.deepEqual(filterOperationalTickets([mine, other], { ...emptyOperationalFilters(), onlyMine: true }).map((ticket) => ticket.id), [1]);
   assert.deepEqual(filterOperationalTickets([mine, other, closed], emptyOperationalFilters()).map((ticket) => ticket.id), [1, 2]);
+  assert.deepEqual(filterOperationalTickets([mine, other, closed], emptyOperationalFilters(), true).map((ticket) => ticket.id), [1, 2, 3]);
   assert.deepEqual(filterOperationalTickets([mine, other], { ...filters, search: "missing" }), []);
+});
+
+test("value badges filter waiting distributors and L3 assignment groups independently", () => {
+  const sogeiWaiting = {
+    ...makeMonitoredTicket(1),
+    servicenow_status: "Attesa Distributore",
+    distributor: "SOGEI",
+  };
+  const capgeminiWaiting = {
+    ...makeMonitoredTicket(2),
+    servicenow_status: "Attesa Distributore",
+    distributor: "CAPGEMINI",
+  };
+  const sogeiActive = {
+    ...makeMonitoredTicket(3),
+    servicenow_status: "Attivo",
+    distributor: "SOGEI",
+  };
+  const l3Sogei = {
+    ...makeMonitoredTicket(4),
+    assignment_group: "SOGEI Supporto",
+    internal_group: "NOVA L3 ADS",
+  };
+  const l3Nova = {
+    ...makeMonitoredTicket(5),
+    assignment_group: "ASSISTENZA NOVA L2 ADS",
+    internal_group: "NOVA L3 ADS",
+  };
+  const l3Other = {
+    ...makeMonitoredTicket(6),
+    assignment_group: "SOGEI Supporto",
+    internal_group: "Altro gruppo",
+  };
+  const tickets = [sogeiWaiting, capgeminiWaiting, sogeiActive, l3Sogei, l3Nova, l3Other];
+
+  assert.deepEqual(filterOperationalTickets(tickets, {
+    ...emptyOperationalFilters(),
+    serviceNowStatusCategory: "waiting_distributor",
+    distributors: ["SOGEI"],
+  }).map(({ id }) => id), [1]);
+  assert.deepEqual(filterOperationalTickets(tickets, {
+    ...emptyOperationalFilters(),
+    assignedGroups: ["L3"],
+    l3AssignmentGroups: ["SOGEI Supporto"],
+    groupCardFilters: {
+      L1: { assignment_group: "", internal_group: "", distributor: "" },
+      L2: { assignment_group: "", internal_group: "", distributor: "" },
+      L3: { assignment_group: "", internal_group: "NOVA L3 ADS", distributor: "" },
+    },
+    groupCardFilterModes: {
+      L1: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+      L2: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+      L3: { assignment_group: "not_null", internal_group: "equals", distributor: "equals" },
+    },
+  }).map(({ id }) => id), [4]);
+});
+
+test("assigned-group toggles classify L1/L2 from the queue, L3 from the internal group, and combine selections", () => {
+  const l1 = { ...makeMonitoredTicket(1), assignment_group: "ASSISTENZA NOVA L1 ADS" };
+  const l2 = { ...makeMonitoredTicket(2), assignment_group: "ASSISTENZA NOVA L2 ADS" };
+  const l3 = { ...makeMonitoredTicket(3), assignment_group: "ASSISTENZA NOVA L2 ADS", internal_group: "NOVA L3 ADS" };
+  const sogei = { ...makeMonitoredTicket(4), assignment_group: "SOGEI - Supporto" };
+  const otherInternalGroup = { ...makeMonitoredTicket(5), internal_group: "NOVA L3 ADS - altro" };
+  const l1CaseVariant = { ...makeMonitoredTicket(6), assignment_group: "assistenza nova l1 ads" };
+  const tickets = [l1, l2, l3, sogei, otherInternalGroup, l1CaseVariant];
+
+  assert.deepEqual(filterOperationalTickets(tickets, { ...emptyOperationalFilters(), assignedGroups: ["L1"] }).map(({ id }) => id), [1, 6]);
+  assert.deepEqual(filterOperationalTickets(tickets, { ...emptyOperationalFilters(), assignedGroups: ["L2"] }).map(({ id }) => id), [2]);
+  assert.deepEqual(filterOperationalTickets(tickets, { ...emptyOperationalFilters(), assignedGroups: ["L3"] }).map(({ id }) => id), [3]);
+  assert.deepEqual(filterOperationalTickets(tickets, { ...emptyOperationalFilters(), assignedGroups: ["L1", "L3"] }).map(({ id }) => id), [1, 3, 6]);
+});
+
+test("assigned-group cards can match a configured field and value", () => {
+  const ticket = {
+    ...makeMonitoredTicket(1),
+    assignment_group: "",
+    internal_group: "",
+    distributor: "CAPGEMINI",
+  };
+  const groupCardFilters = {
+    L1: { assignment_group: "unused", internal_group: "", distributor: "" },
+    L2: { assignment_group: "", internal_group: "", distributor: "Capgemini" },
+    L3: { assignment_group: "", internal_group: "unused", distributor: "" },
+  };
+  const filters: OperationalFilters = {
+    ...emptyOperationalFilters(),
+    assignedGroups: ["L2"],
+    groupCardFilters,
+  };
+
+  assert.deepEqual(filterOperationalTickets([ticket], filters).map(({ id }) => id), [1]);
+  assert.deepEqual(filterOperationalTickets([{
+    ...ticket,
+    internal_group: "NOVA L3 ADS",
+  }], filters), []);
+  assert.deepEqual(filterOperationalTickets([ticket], {
+    ...filters,
+    groupCardFilters: {
+      ...groupCardFilters,
+      L2: { ...groupCardFilters.L2, internal_group: "wrong" },
+    },
+  }), []);
+});
+
+test("assigned-group field filters support non-null, OR and AND operators", () => {
+  const ticket = {
+    ...makeMonitoredTicket(1),
+    assignment_group: "Assistenza Nova L2 ADS",
+    internal_group: "NOVA L3 ADS",
+    distributor: "SOGEI",
+  };
+  const filters: OperationalFilters = {
+    ...emptyOperationalFilters(),
+    assignedGroups: ["L2"],
+    groupCardFilters: {
+      L1: { assignment_group: "", internal_group: "", distributor: "" },
+      L2: { assignment_group: "Assistenza, L2", internal_group: "", distributor: "SOGEI, CAPGEMINI" },
+      L3: { assignment_group: "", internal_group: "", distributor: "" },
+    },
+    groupCardFilterModes: {
+      L1: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+      L2: { assignment_group: "and", internal_group: "not_null", distributor: "or" },
+      L3: { assignment_group: "equals", internal_group: "equals", distributor: "equals" },
+    },
+  };
+
+  assert.deepEqual(filterOperationalTickets([ticket], filters).map(({ id }) => id), [1]);
+  assert.deepEqual(filterOperationalTickets([{
+    ...ticket,
+    assignment_group: "Assistenza Nova ADS",
+  }], filters), []);
+  assert.deepEqual(filterOperationalTickets([{
+    ...ticket,
+    internal_group: "",
+  }], filters), []);
+  assert.deepEqual(filterOperationalTickets([{
+    ...ticket,
+    distributor: "TELECONSYS",
+  }], filters), []);
+});
+
+test("ServiceNow status cards normalize the requested states and ignore unrelated states", () => {
+  assert.equal(getServiceNowStatusCardKey("Attivo"), "active");
+  assert.equal(getServiceNowStatusCardKey("Attesa Utente"), "waiting_user");
+  assert.equal(getServiceNowStatusCardKey("Attesa Distributore"), "waiting_distributor");
+  assert.equal(getServiceNowStatusCardKey("Completato"), "completed");
+  assert.equal(getServiceNowStatusCardKey("Chiuso"), "completed");
+  assert.equal(getServiceNowStatusCardKey("Closed - Complete"), "completed");
+  assert.equal(getServiceNowStatusCardKey("Completato - Risolto"), "completed");
+  assert.equal(getServiceNowStatusCardKey("Resolved"), null);
+});
+
+test("SOGEI reference extracts the numeric ID from mixed contract data regardless of its label", () => {
+  assert.deepEqual(
+    getSogeiTicketReference("CI SOGEI 0012345", "https://sogei.example/ticket/"),
+    { id: "0012345", url: "https://sogei.example/ticket/0012345" },
+  );
+  assert.deepEqual(
+    getSogeiTicketReference("[NO_GAR] 123456", "https://sogei.example/ticket"),
+    { id: "123456", url: "https://sogei.example/ticket/123456" },
+  );
+  assert.deepEqual(
+    getSogeiTicketReference("[GAR] 123456", "https://sogei.example/ticket"),
+    { id: "123456", url: "https://sogei.example/ticket/123456" },
+  );
+  assert.deepEqual(
+    getSogeiTicketReference("[ALTRO 2025] [GAR] 123456", "https://sogei.example/ticket"),
+    { id: "123456", url: "https://sogei.example/ticket/123456" },
+  );
+  assert.deepEqual(getSogeiTicketReference("SOGEI TCS 4321", ""), { id: "4321", url: null });
+  assert.equal(getSogeiTicketReference("Contratto senza ID", "https://sogei.example/ticket"), null);
+});
+
+test("ServiceNow status, category, and severity filters narrow the operational queue", () => {
+  const activeHigh = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", severity: "High" };
+  const activeMedium = { ...makeMonitoredTicket(2), servicenow_status: "Attivo", severity: "Medium" };
+  const waitingHigh = { ...makeMonitoredTicket(3), servicenow_status: "Attesa Utente", severity: "High" };
+  const tickets = [activeHigh, activeMedium, waitingHigh];
+
+  assert.deepEqual(
+    filterOperationalTickets(tickets, { ...emptyOperationalFilters(), serviceNowStatusCategory: "active" }).map(({ id }) => id),
+    [1, 2],
+  );
+  assert.deepEqual(
+    filterOperationalTickets(tickets, { ...emptyOperationalFilters(), serviceNowStatus: "Attivo" }).map(({ id }) => id),
+    [1, 2],
+  );
+  assert.deepEqual(
+    filterOperationalTickets(tickets, { ...emptyOperationalFilters(), severity: "High" }).map(({ id }) => id),
+    [1, 3],
+  );
+  assert.deepEqual(
+    filterOperationalTickets(tickets, { ...emptyOperationalFilters(), serviceNowStatus: "Attivo", severity: "High" }).map(({ id }) => id),
+    [1],
+  );
+  const completed = { ...makeMonitoredTicket(4), servicenow_status: "Closed - Complete" };
+  assert.deepEqual(filterOperationalTickets([completed], emptyOperationalFilters()).map(({ id }) => id), []);
+  assert.deepEqual(
+    filterOperationalTickets([completed], { ...emptyOperationalFilters(), serviceNowStatus: "Closed - Complete" }, true).map(({ id }) => id),
+    [4],
+  );
+});
+
+test("ticket condition uses the requested L1 group and assigned-to rules", () => {
+  const unassigned = {
+    ...makeMonitoredTicket(1),
+    assignment_group: "ASSISTENZA NOVA L1 ADS",
+    servicenow_assigned_to: "",
+  };
+  const assigned = { ...unassigned, id: 2, servicenow_assigned_to: "Operatore L1" };
+  const l3 = { ...makeMonitoredTicket(3), internal_group: "NOVA L3 ADS" };
+  const sogeiRelease = { ...makeMonitoredTicket(6), distributor: "SOGEI", internal_group: "" };
+  const otherDistributor = { ...sogeiRelease, id: 7, distributor: "CAPGEMINI" };
+  const otherInternalGroup = { ...sogeiRelease, id: 8, internal_group: "NOVA L3 ADS" };
+  const completedSogei = { ...sogeiRelease, id: 9, servicenow_status: "Completato" };
+  const activeL2 = {
+    ...makeMonitoredTicket(11),
+    servicenow_status: "Attivo",
+    assignment_group: "ASSISTENZA NOVA L2 ADS",
+  };
+  const tcsRelease = { ...makeMonitoredTicket(10), distributor: "TELECONSYS Spa" };
+  const completedL1 = { ...unassigned, id: 4, servicenow_status: "Completato" };
+  const completedL3 = { ...l3, id: 5, servicenow_status: "Completato" };
+
+  assert.equal(getTicketCondition(unassigned), "DA PRENDERE IN CARICO (L2)");
+  assert.equal(getTicketCondition(assigned), "IN LAVORAZIONE (L1)");
+  assert.equal(getTicketCondition(l3), "IN GESTIONE L3");
+  assert.equal(getTicketCondition(sogeiRelease), "IN RILASCIO SOGEI");
+  assert.equal(getTicketCondition(otherInternalGroup), "IN RILASCIO SOGEI");
+  assert.equal(getTicketCondition(tcsRelease), "IN RILASCIO TCS");
+  assert.equal(getTicketCondition(activeL2), "IN LAVORAZIONE L2");
+  assert.notEqual(getTicketCondition(otherDistributor), "IN RILASCIO SOGEI");
+  assert.equal(getTicketCondition(completedSogei), "CHIUSO");
+  assert.equal(getTicketCondition(completedL1), "CHIUSO");
+  assert.equal(getTicketCondition(completedL3), "CHIUSO");
+});
+
+test("next action follows the flow even when a manual action is already stored", () => {
+  const development = {
+    ...makeMonitoredTicket(1),
+    assignment_group: "ASSISTENZA NOVA L1 ADS",
+    servicenow_assigned_to: "",
+    servicenow_status: "Attivo",
+    l2_monitoring_status: "new" as const,
+    next_action: "Azione manuale precedente",
+  };
+  const waitingUser = { ...development, servicenow_status: "Attesa Utente" };
+  const sogeiRelease = {
+    ...development,
+    servicenow_status: "Attesa Distributore",
+    internal_group: "SOGEI ADS",
+    l2_monitoring_status: "new" as const,
+  };
+  const validation = {
+    ...development,
+    servicenow_status: "Resolved",
+    l2_monitoring_status: "awaiting_l2_verification" as const,
+  };
+
+  assert.match(getFlowNextAction(development), /test del bug in sviluppo/);
+  assert.doesNotMatch(getFlowNextAction(development), /Azione manuale precedente/);
+  assert.match(getFlowNextAction(waitingUser), /informazioni dell’utente/);
+  assert.match(getFlowNextAction(sogeiRelease), /rilascio in validazione\/produzione/);
+  assert.match(getFlowNextAction(validation), /testare il bug in validazione/i);
+});
+
+test("severity distribution counts tickets by their displayed severity", () => {
+  const tickets = [
+    { ...makeMonitoredTicket(1), severity: "S2" },
+    { ...makeMonitoredTicket(2), severity: "S2" },
+    { ...makeMonitoredTicket(3), severity: "Critical" },
+    { ...makeMonitoredTicket(4), severity: "" },
+  ];
+  assert.deepEqual(getSeverityDistribution(tickets), [
+    { severity: "Critical", count: 1 },
+    { severity: "S2", count: 2 },
+    { severity: "Non specificata", count: 1 },
+  ]);
 });
 
 test("reset filters returns every field to its unfiltered state", () => {
   assert.deepEqual(emptyOperationalFilters(), {
+    assignedGroups: [],
+    distributors: [],
+    l3AssignmentGroups: [],
     l2Assignee: "",
     l2Status: "",
+    serviceNowStatus: "",
+    serviceNowStatusCategory: "",
     severity: "",
+    condition: "",
     monitoringFlag: "",
     module: "",
     search: "",

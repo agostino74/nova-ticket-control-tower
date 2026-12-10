@@ -7,6 +7,7 @@ import type { MonitoredTicket, OperationalSummary } from "@nova/shared";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
+import { loginTestOperator, testOperatorEnv } from "../testOperatorSession";
 import { MONITORING_CONFIG } from "../config/sla";
 import { getDefaultOperationalConfiguration } from "../config/operational";
 
@@ -14,12 +15,14 @@ const DEFAULT_OPERATIONAL_CONFIG = getDefaultOperationalConfiguration();
 
 const db = openDatabase(":memory:");
 seedDatabase(db);
-const server: Server = createApp(db).listen(0);
+const server: Server = createApp(db, testOperatorEnv).listen(0);
 let baseUrl = "";
+let operatorCookie = "";
 
 before(async () => {
   await once(server, "listening");
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  operatorCookie = await loginTestOperator(baseUrl);
 });
 
 after(() => {
@@ -68,7 +71,7 @@ async function request<T>(path: string, method: string, body?: unknown): Promise
 async function request<T>(path: string, method = "GET", body?: unknown) {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: operatorCookie },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { response, data: await response.json() as T };

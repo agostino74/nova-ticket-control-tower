@@ -8,6 +8,7 @@ export function makeMonitoredTicket(
   const monitoringFlags = Object.fromEntries(MONITORING_FLAGS.map((flag) => [flag, false])) as MonitoredTicket["monitoring_flags"];
   return {
     id,
+    source: "demo",
     sys_id: `SYS-${id}`,
     number: `INC100${id}`,
     title: `Ticket di test ${id}`,
@@ -16,6 +17,10 @@ export function makeMonitoredTicket(
     nova_module: "NOVA Pagamenti",
     function_name: "Riconciliazione",
     reporter: "Utente Test",
+    assignment_group: "",
+    internal_group: "",
+    distributor: "",
+    contracts_ci: "",
     opened_at: "2026-11-10T09:00:00.000Z",
     category: "Software",
     subcategory: "Applicazione",
@@ -25,6 +30,7 @@ export function makeMonitoredTicket(
     priority: "3 - Moderate",
     severity: "S2",
     l2_assignee: "Agostino Di Meglio",
+    servicenow_assigned_to: "",
     l3_group: null,
     escalated_at: null,
     ado_id: null,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import {
-  ALLOWED_TRANSITIONS,
   type ClosedTicketHistoryEntry,
   MONITORING_FLAGS,
   STATUS_LABELS,
@@ -9,7 +9,8 @@ import {
   type MonitoringFlag,
   type OperationalConfiguration,
   type OperationalConfigurationEvent,
-  type OperationalSummary,
+  type ServiceNowImportHistoryResponse,
+  type ServiceNowSnapshotResponse,
   type Ticket,
   type TicketEvent,
   type TicketStatus,
@@ -18,20 +19,33 @@ import {
 } from "@nova/shared";
 import { api } from "./api";
 import {
-  DEMO_OPERATOR,
+  ASSIGNED_GROUP_FILTERS,
   emptyOperationalFilters,
   filterOperationalTickets,
+  getFlowNextAction,
+  getServiceNowStatusCardKey,
   getQueueSection,
+  getSeverityDistribution,
+  getSogeiTicketReference,
+  getTicketCondition,
   groupOperationalTickets,
+  isCompletedTicket,
   sortByOperationalAttention,
+  SERVICENOW_STATUS_CARDS,
+  toggleAssignedGroupSelection,
+  toggleFilterValue,
+  type AssignedGroupFilter,
   type OperationalFilters,
   type QueueSection,
+  type ServiceNowStatusCardKey,
 } from "./operationalQueue";
 import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
 import { emptyTicketHistoryFilters, filterClosedTicketHistory, type TicketHistoryFilters } from "./ticketHistory";
+import { ServiceNowSnapshotPage } from "./ServiceNowSnapshotPage";
+import { ConsultationDashboard } from "./ConsultationDashboard";
 
 type TicketDetail = MonitoredTicket & { events: TicketEvent[]; verifications: Verification[]; closed_at?: string | null };
-type Page = "dashboard" | "tickets" | "history" | "ticket" | "configuration";
+type Page = "dashboard" | "consultation" | "workflow" | "tickets" | "history" | "ticket" | "configuration" | "servicenow";
 type DashboardView = "grouped" | "all";
 
 interface ConfigurationResponse {
@@ -46,20 +60,6 @@ interface ConfigurationResponse {
 }
 
 const priorityOptions = ["1 - Critical", "2 - High", "3 - Moderate", "4 - Low"];
-const monitoringFlagLabels: Record<MonitoringFlag, string> = {
-  action_overdue: "Azione scaduta",
-  action_missing: "Prossima azione mancante",
-  planning_incomplete: "Pianificazione incompleta",
-  waiting_l3: "In attesa L3",
-  waiting_l2_verification: "In attesa verifica L2",
-  retest_due_today: "Retest oggi",
-  verification_failed: "Verifica KO",
-  inactive_ticket: "Ticket inattivo",
-  sla_at_risk: "SLA DEMO a rischio",
-  sla_breached: "SLA DEMO superato",
-  retest_overdue: "Retest pianificato scaduto",
-  next_check_reminder: "Promemoria prossimo controllo",
-};
 const weightLabels: Record<MonitoringFlag, string> = {
   sla_breached: "SLA superato (DEMO)",
   sla_at_risk: "SLA a rischio (DEMO)",
@@ -98,6 +98,8 @@ function dateTimeLocal(value: string | Date): string {
 }
 
 function eventLabel(event: TicketEvent): string {
+  if (event.event_type === "imported_closed") return "Ticket chiuso in ServiceNow";
+  if (event.event_type === "imported_reopened") return "Ticket riaperto in ServiceNow";
   if (event.to_l2_monitoring_status) return STATUS_LABELS[event.to_l2_monitoring_status];
   if (event.event_type === "created") return "Ticket creato";
   if (event.event_type === "next_action") return "Prossima azione modificata";
@@ -115,13 +117,57 @@ function priorityClass(priority: string): string {
   return `priority priority-${priority.charAt(0)}`;
 }
 
+function formatUrgency(urgency: string): string {
+  const value = urgency.trim();
+  if (!value) return "—";
+  const match = value.match(/^(\d+)\s*-\s*(.+)$/);
+  const number = match?.[1];
+  const sourceLabel = (match?.[2] ?? value).trim();
+  const labels: Record<string, string> = {
+    critical: "Critica",
+    critica: "Critica",
+    high: "Alta",
+    alta: "Alta",
+    medium: "Media",
+    media: "Media",
+    moderate: "Moderata",
+    moderata: "Moderata",
+    low: "Bassa",
+    bassa: "Bassa",
+  };
+  const label = labels[sourceLabel.toLocaleLowerCase("it-IT")] ?? sourceLabel;
+  return number ? `${number} - ${label}` : label;
+}
+
+function getTicketConditionStyle(condition: string): string {
+  if (condition === "CHIUSO") return " ticket-condition-closed";
+  if (condition === "IN RILASCIO SOGEI") return " ticket-condition-sogei-release";
+  if (condition === "IN RILASCIO TCS") return " ticket-condition-tcs-release";
+  if (condition.startsWith("IN LAVORAZIONE")) return " ticket-condition-in-progress";
+  if (condition.startsWith("DA PRENDERE IN CARICO")) return " ticket-condition-unassigned";
+  return "";
+}
+
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Si è verificato un errore inatteso.";
 }
 
+function formatFileTimestamp(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const parts = new Intl.DateTimeFormat("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("hour")}:${part("minute")} del ${part("day")}.${part("month")}.${part("year")}`;
+}
+
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
-  const [summary, setSummary] = useState<OperationalSummary | null>(null);
   const [attentionTickets, setAttentionTickets] = useState<MonitoredTicket[]>([]);
   const [allOperationalTickets, setAllOperationalTickets] = useState<MonitoredTicket[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -129,11 +175,29 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [selected, setSelected] = useState<TicketDetail | null>(null);
+  const [ticketModalOpen, setTicketModalOpen] = useState(false);
+  const [devOpsCreating, setDevOpsCreating] = useState(false);
+  const [devOpsAuthStatus, setDevOpsAuthStatus] = useState({
+    loading: true,
+    required: false,
+    configured: false,
+    authenticated: false,
+    operatorName: null as string | null,
+  });
+  const [authStatusError, setAuthStatusError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
   const [detailReturnPage, setDetailReturnPage] = useState<"dashboard" | "tickets" | "history">("dashboard");
-  const [dashboardView, setDashboardView] = useState<DashboardView>("grouped");
+  const [dashboardView, setDashboardView] = useState<DashboardView>("all");
+  const [assignedGroups, setAssignedGroups] = useState<AssignedGroupFilter[]>([]);
   const [l2AssigneeFilter, setL2AssigneeFilter] = useState("");
   const [operationalStatusFilter, setOperationalStatusFilter] = useState("");
+  const [serviceNowStatusFilter, setServiceNowStatusFilter] = useState<OperationalFilters["serviceNowStatus"]>("");
+  const [serviceNowStatusCategoryFilter, setServiceNowStatusCategoryFilter] = useState<OperationalFilters["serviceNowStatusCategory"]>("");
+  const [distributorFilters, setDistributorFilters] = useState<string[]>([]);
+  const [l3AssignmentGroupFilters, setL3AssignmentGroupFilters] = useState<string[]>([]);
   const [severityFilter, setSeverityFilter] = useState("");
+  const [conditionFilter, setConditionFilter] = useState("");
+  const [includeCompletedTickets, setIncludeCompletedTickets] = useState(false);
   const [monitoringFlagFilter, setMonitoringFlagFilter] = useState<MonitoringFlag | "">("");
   const [moduleFilter, setModuleFilter] = useState("");
   const [operationalSearch, setOperationalSearch] = useState("");
@@ -151,21 +215,33 @@ export default function App() {
   const [slaDemo, setSlaDemo] = useState<ConfigurationResponse["slaDemo"] | null>(null);
   const [configurationLoading, setConfigurationLoading] = useState(false);
   const [configurationSaving, setConfigurationSaving] = useState(false);
+  const [serviceNowSnapshot, setServiceNowSnapshot] = useState<ServiceNowSnapshotResponse | null>(null);
+  const [serviceNowLoading, setServiceNowLoading] = useState(false);
+  const [serviceNowError, setServiceNowError] = useState("");
+  const [serviceNowNotice, setServiceNowNotice] = useState("");
+  const [serviceNowImportHistory, setServiceNowImportHistory] = useState<ServiceNowImportHistoryResponse | null>(null);
+  const [serviceNowHistoryLoading, setServiceNowHistoryLoading] = useState(false);
+  const [serviceNowHistoryError, setServiceNowHistoryError] = useState("");
 
   const loadOperationalData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const data = await loadOperationalDashboard({
+        assignedGroups: [],
+        distributors: [],
+        l3AssignmentGroups: [],
         l2Assignee: l2AssigneeFilter,
         l2Status: operationalStatusFilter,
+        serviceNowStatus: "",
+        serviceNowStatusCategory: "",
         severity: severityFilter,
+        condition: "",
         monitoringFlag: monitoringFlagFilter,
         module: "",
         search: "",
         onlyMine,
       });
-      setSummary(data.summary);
       setAttentionTickets(data.attentionTickets);
       setAllOperationalTickets(data.allTickets);
       setLastUpdatedAt(new Date().toISOString());
@@ -177,8 +253,83 @@ export default function App() {
   }, [l2AssigneeFilter, monitoringFlagFilter, onlyMine, operationalStatusFilter, severityFilter]);
 
   useEffect(() => {
+    if (!devOpsAuthStatus.authenticated) return;
     void loadOperationalData();
-  }, [loadOperationalData]);
+  }, [devOpsAuthStatus.authenticated, loadOperationalData]);
+
+  useEffect(() => {
+    let active = true;
+    void api<Omit<typeof devOpsAuthStatus, "loading">>("/auth/status")
+      .then((status) => {
+        if (active) setDevOpsAuthStatus({ loading: false, ...status });
+      })
+      .catch(() => {
+        if (active) {
+          setAuthStatusError("Impossibile contattare il backend. Verifica che l'API sia avviata.");
+          setDevOpsAuthStatus({
+            loading: false,
+            required: true,
+            configured: false,
+            authenticated: false,
+            operatorName: null,
+          });
+        }
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      setDevOpsAuthStatus((current) => ({ ...current, loading: false, authenticated: false, operatorName: null }));
+    };
+    window.addEventListener("nova:operator-session-expired", handleSessionExpired);
+    return () => window.removeEventListener("nova:operator-session-expired", handleSessionExpired);
+  }, []);
+
+  const closeTicketModal = useCallback(() => {
+    setTicketModalOpen(false);
+    setSelected(null);
+    setError("");
+    setNotice("");
+  }, []);
+
+  useEffect(() => {
+    if (!ticketModalOpen) return;
+    const activeElement = document.activeElement;
+    const mainArea = document.querySelector<HTMLElement>(".main-area");
+    const dialog = document.querySelector<HTMLElement>(".ticket-detail-modal");
+    const previousOverflowY = mainArea?.style.overflowY ?? "";
+    if (mainArea) mainArea.style.overflowY = "hidden";
+    dialog?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeTicketModal();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )];
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (!first || !last) {
+        event.preventDefault();
+        dialog.focus();
+      } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      if (mainArea) mainArea.style.overflowY = previousOverflowY;
+      if (activeElement instanceof HTMLElement) activeElement.focus();
+    };
+  }, [closeTicketModal, ticketModalOpen]);
 
   const loadTickets = useCallback(async () => {
     setLoading(true);
@@ -193,11 +344,51 @@ export default function App() {
     }
   }, [search, statusFilter, priorityFilter]);
 
-  useEffect(() => {
-    if (page === "tickets") void loadTickets();
-  }, [loadTickets, page]);
+  const loadServiceNowSnapshot = useCallback(async () => {
+    setServiceNowLoading(true);
+    setServiceNowError("");
+    try {
+      setServiceNowSnapshot(await api<ServiceNowSnapshotResponse>("/servicenow/queue/snapshot"));
+    } catch (loadError) {
+      setServiceNowError(getErrorMessage(loadError));
+    } finally {
+      setServiceNowLoading(false);
+    }
+  }, []);
+
+  const loadServiceNowImportHistory = useCallback(async (offset = 0) => {
+    setServiceNowHistoryLoading(true);
+    setServiceNowHistoryError("");
+    try {
+      const history = await api<ServiceNowImportHistoryResponse>(
+        `/servicenow/queue/snapshot/history?limit=20&offset=${offset}`,
+      );
+      setServiceNowImportHistory((previous) => ({
+        total: history.total,
+        imports: offset === 0 ? history.imports : [...(previous?.imports ?? []), ...history.imports],
+      }));
+    } catch (loadError) {
+      setServiceNowHistoryError(getErrorMessage(loadError));
+    } finally {
+      setServiceNowHistoryLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
+    if (!devOpsAuthStatus.authenticated) return;
+    if (page === "servicenow") {
+      void loadServiceNowSnapshot();
+      void loadServiceNowImportHistory();
+    }
+  }, [devOpsAuthStatus.authenticated, loadServiceNowImportHistory, loadServiceNowSnapshot, page]);
+
+  useEffect(() => {
+    if (!devOpsAuthStatus.authenticated) return;
+    if (page === "tickets") void loadTickets();
+  }, [devOpsAuthStatus.authenticated, loadTickets, page]);
+
+  useEffect(() => {
+    if (!devOpsAuthStatus.authenticated) return;
     if (page !== "history") return;
     let active = true;
     setHistoryLoading(true);
@@ -213,29 +404,36 @@ export default function App() {
         if (active) setHistoryLoading(false);
       });
     return () => { active = false; };
-  }, [page]);
+  }, [devOpsAuthStatus.authenticated, page]);
 
   useEffect(() => {
-    if (page !== "configuration") return;
+    if (!devOpsAuthStatus.authenticated) return;
+    if (page !== "configuration" && page !== "dashboard") return;
     let active = true;
-    setConfigurationLoading(true);
-    setError("");
+    if (page === "configuration") {
+      setConfigurationLoading(true);
+      setError("");
+    }
     void api<ConfigurationResponse>("/configuration/operational")
       .then((data) => {
         if (!active) return;
         setConfiguration(data.configuration);
-        setConfigurationDraft(data.configuration);
-        setConfigurationHistory(data.history);
-        setSlaDemo(data.slaDemo);
+        if (page === "configuration") {
+          setConfigurationDraft(data.configuration);
+          setConfigurationHistory(data.history);
+          setSlaDemo(data.slaDemo);
+        }
       })
       .catch((loadError: unknown) => {
-        if (active) setError(`Impossibile caricare la configurazione. ${getErrorMessage(loadError)}`);
+        if (active) {
+          setError(`Impossibile caricare ${page === "configuration" ? "la configurazione" : "l'URL SOGEI"}. ${getErrorMessage(loadError)}`);
+        }
       })
       .finally(() => {
-        if (active) setConfigurationLoading(false);
+        if (active && page === "configuration") setConfigurationLoading(false);
       });
     return () => { active = false; };
-  }, [page]);
+  }, [devOpsAuthStatus.authenticated, page]);
 
   const saveConfiguration = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -285,6 +483,71 @@ export default function App() {
     await Promise.all([loadOperationalData(), loadTickets()]);
   };
 
+  const importServiceNowSnapshot = async () => {
+    setServiceNowLoading(true);
+    setServiceNowError("");
+    try {
+      setServiceNowSnapshot(await api<ServiceNowSnapshotResponse>("/servicenow/queue/snapshot/import", { method: "POST" }));
+      await loadServiceNowImportHistory();
+    } catch (importError) {
+      setServiceNowError(getErrorMessage(importError));
+    } finally {
+      setServiceNowLoading(false);
+    }
+  };
+
+  const importServiceNowXlsx = async (file: File) => {
+    setServiceNowLoading(true);
+    setServiceNowError("");
+    setServiceNowNotice("");
+    try {
+      const snapshot = await api<ServiceNowSnapshotResponse>("/servicenow/queue/snapshot/import-xlsx", {
+        method: "POST",
+        headers: {
+          "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "x-servicenow-file-name": encodeURIComponent(file.name),
+          "x-servicenow-file-last-modified": String(file.lastModified),
+        },
+        body: file,
+      });
+      setServiceNowSnapshot(snapshot);
+      await Promise.all([loadOperationalData(), loadTickets(), loadServiceNowImportHistory()]);
+    } catch (importError) {
+      setServiceNowError(getErrorMessage(importError));
+    } finally {
+      setServiceNowLoading(false);
+    }
+  };
+
+  const importLatestServiceNowDownload = async () => {
+    setServiceNowLoading(true);
+    setServiceNowError("");
+    setServiceNowNotice("");
+    try {
+      const result = await api<
+        | { status: "no_files" }
+        | { status: "not_newer"; fileName: string; fileModifiedAt: string }
+        | { status: "imported"; fileName: string; fileModifiedAt: string; snapshot: ServiceNowSnapshotResponse }
+      >("/servicenow/queue/snapshot/import-latest-download", { method: "POST" });
+      if (result.status === "no_files") {
+        setServiceNowNotice("Non ci sono aggiornamenti da fare. Nella cartella non ci sono file per effettuare l'aggiornamento.");
+        return;
+      }
+      if (result.status === "not_newer") {
+        setServiceNowNotice("Non ci sono aggiornamenti da fare. Il file presente in cartella è meno recente (o uguale) all'ultimo importato.");
+        return;
+      }
+
+      setServiceNowSnapshot(result.snapshot);
+      setServiceNowNotice(`I dati sono stati aggiornati con il file modificato alle ore ${formatFileTimestamp(result.fileModifiedAt)}.`);
+      await Promise.all([loadOperationalData(), loadTickets(), loadServiceNowImportHistory()]);
+    } catch (importError) {
+      setServiceNowError(getErrorMessage(importError));
+    } finally {
+      setServiceNowLoading(false);
+    }
+  };
+
   const openTicket = async (id: number) => {
     setError("");
     try {
@@ -296,21 +559,57 @@ export default function App() {
     }
   };
 
-  const runTransition = async (toStatus: TicketStatus) => {
-    if (!selected) return;
+  const openTicketModal = async (id: number) => {
     setError("");
     setNotice("");
     try {
-      const updated = await api<TicketDetail>(`/tickets/${selected.id}/transitions`, {
-        method: "POST",
-        body: JSON.stringify({ to_l2_monitoring_status: toStatus }),
-      });
-      setSelected(updated);
-      setNotice(`Stato aggiornato: ${STATUS_LABELS[toStatus]}.`);
-      await loadData();
-    } catch (actionError) {
-      setError(getErrorMessage(actionError));
+      setSelected(await loadTicketDetail<TicketDetail>(id));
+      setTicketModalOpen(true);
+    } catch (loadError) {
+      setError(getErrorMessage(loadError));
     }
+  };
+
+  const createDevOpsWorkItem = async () => {
+    if (!selected) return;
+    setDevOpsCreating(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<{ workItemId: string; url: string; alreadyCreated: boolean }>(
+        `/tickets/${selected.id}/devops`,
+        { method: "POST" },
+      );
+      setSelected(await loadTicketDetail<TicketDetail>(selected.id));
+      setNotice(result.alreadyCreated
+        ? `Il work item Azure DevOps ${result.workItemId} esiste già.`
+        : `Creato work item Azure DevOps ${result.workItemId}.`);
+    } catch (createError) {
+      setError(getErrorMessage(createError));
+    } finally {
+      setDevOpsCreating(false);
+    }
+  };
+
+  const loginDevOpsOperator = async (username: string, password: string) => {
+    const result = await api<{ authenticated: boolean; operatorName: string }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    setAuthStatusError("");
+    setDevOpsAuthStatus((current) => ({
+      ...current,
+      loading: false,
+      required: true,
+      configured: true,
+      authenticated: true,
+      operatorName: result.operatorName,
+    }));
+  };
+
+  const logoutDevOpsOperator = async () => {
+    await api<{ authenticated: boolean }>("/auth/logout", { method: "POST" });
+    window.location.reload();
   };
 
   const createTicket = async (event: FormEvent<HTMLFormElement>) => {
@@ -388,6 +687,17 @@ export default function App() {
     }
   };
 
+  if (devOpsAuthStatus.loading || !devOpsAuthStatus.authenticated) {
+    return (
+      <OperatorLoginPage
+        loading={devOpsAuthStatus.loading}
+        configured={devOpsAuthStatus.configured}
+        statusError={authStatusError}
+        onLogin={loginDevOpsOperator}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -395,13 +705,45 @@ export default function App() {
           <div className="brand-mark" aria-hidden="true">N</div>
           <div className="topbar-brand-copy">
             <strong>NOVA Ticket Control Tower</strong>
-            <span>Gestione Applicativa L2</span>
+            <span>Gestione Applicativa</span>
           </div>
         </div>
         <img className="topbar-logo" src="/avvocatura-distrettuale-stato.png" alt="Avvocatura dello Stato" />
         <div className="topbar-right">
-          <div className="operator-demo"><span>Operatore demo</span><strong>Agostino Di Meglio</strong></div>
-          <div className="avatar" aria-hidden="true">AD</div>
+          <div className="operator-demo"><span>Accesso</span><strong>{devOpsAuthStatus.operatorName || "Operatore autenticato"}</strong></div>
+          <nav className="topbar-page-links" aria-label="Pagine applicazione">
+            <button
+              className={`button button-secondary topbar-page-link${page === "workflow" ? " active" : ""}`}
+              type="button"
+              aria-label="Flusso operativo"
+              aria-current={page === "workflow" ? "page" : undefined}
+              onClick={() => setPage("workflow")}
+            >
+              <span className="nav-icon" aria-hidden="true">⇢</span>
+              <span className="topbar-page-label">Flusso operativo</span>
+            </button>
+            <button
+              className={`button button-secondary topbar-page-link${page === "configuration" ? " active" : ""}`}
+              type="button"
+              aria-label="Configurazione"
+              aria-current={page === "configuration" ? "page" : undefined}
+              onClick={() => setPage("configuration")}
+            >
+              <span className="nav-icon" aria-hidden="true">⚙</span>
+              <span className="topbar-page-label">Configurazione</span>
+            </button>
+          </nav>
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => {
+              setLogoutError("");
+              void logoutDevOpsOperator().catch((logoutError: unknown) => setLogoutError(getErrorMessage(logoutError)));
+            }}
+          >
+            Esci
+          </button>
+          {logoutError && <span className="devops-login-error" role="alert">{logoutError}</span>}
         </div>
       </header>
 
@@ -410,18 +752,21 @@ export default function App() {
           <button className={page === "dashboard" || (page === "ticket" && detailReturnPage === "dashboard") ? "nav-item active" : "nav-item"} onClick={() => setPage("dashboard")} aria-current={page === "dashboard" || (page === "ticket" && detailReturnPage === "dashboard") ? "page" : undefined}>
             <span className="nav-icon">⌂</span> Control Tower
           </button>
+          <button className={page === "consultation" ? "nav-item active" : "nav-item"} onClick={() => setPage("consultation")} aria-current={page === "consultation" ? "page" : undefined}>
+            <span className="nav-icon">▥</span> Consultazione
+          </button>
           <button className={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "nav-item active" : "nav-item"} onClick={() => setPage("history")} aria-current={page === "history" || (page === "ticket" && detailReturnPage === "history") ? "page" : undefined}>
             <span className="nav-icon">▤</span> Storico ticket
           </button>
-          <button className={page === "configuration" ? "nav-item active" : "nav-item"} onClick={() => setPage("configuration")} aria-current={page === "configuration" ? "page" : undefined}>
-            <span className="nav-icon">⚙</span> Configurazione
+          <button className={page === "servicenow" ? "nav-item active" : "nav-item"} onClick={() => setPage("servicenow")} aria-current={page === "servicenow" ? "page" : undefined}>
+            <span className="nav-icon">↻</span> Coda ServiceNow
           </button>
         </nav>
       </aside>
 
       <main className="main-area">
         <div className="page-content">
-          {(error || notice) && (page !== "dashboard" || notice) && (
+          {(error || notice) && (page !== "dashboard" || notice) && !ticketModalOpen && (
             <div className={error ? "message error-message" : "message success-message"} role="status">
               <span>{error || notice}</span>
               <button onClick={() => { setError(""); setNotice(""); }} aria-label="Chiudi messaggio">×</button>
@@ -430,16 +775,26 @@ export default function App() {
 
           {page === "dashboard" && (
             <Dashboard
-              summary={summary}
               error={error}
               attentionTickets={attentionTickets}
               allTickets={allOperationalTickets}
+              sogeiTicketUrlBase={configuration?.sogeiTicketUrlBase ?? ""}
               loading={loading}
               lastUpdatedAt={lastUpdatedAt}
+              includeCompletedTickets={includeCompletedTickets}
+              onIncludeCompletedTickets={setIncludeCompletedTickets}
               filters={{
+                assignedGroups,
+                groupCardFilters: configuration?.groupCardFilters,
+                groupCardFilterModes: configuration?.groupCardFilterModes,
+                distributors: distributorFilters,
+                l3AssignmentGroups: l3AssignmentGroupFilters,
                 l2Assignee: l2AssigneeFilter,
                 l2Status: operationalStatusFilter,
+                serviceNowStatus: serviceNowStatusFilter,
+                serviceNowStatusCategory: serviceNowStatusCategoryFilter,
                 severity: severityFilter,
+                condition: conditionFilter,
                 monitoringFlag: monitoringFlagFilter,
                 module: moduleFilter,
                 search: operationalSearch,
@@ -447,31 +802,56 @@ export default function App() {
               }}
               view={dashboardView}
               onRefresh={() => void loadOperationalData()}
-              onFilterAssignee={setL2AssigneeFilter}
-              onFilterStatus={setOperationalStatusFilter}
+              onFilterServiceNowStatusCategory={(value) => {
+                if (value === "completed" && serviceNowStatusCategoryFilter !== value) setIncludeCompletedTickets(true);
+                const nextCategory = serviceNowStatusCategoryFilter === value ? "" : value;
+                setServiceNowStatusCategoryFilter(nextCategory);
+                if (nextCategory !== "waiting_distributor") setDistributorFilters([]);
+                setServiceNowStatusFilter("");
+              }}
               onFilterSeverity={setSeverityFilter}
-              onFilterFlag={setMonitoringFlagFilter}
-              onFilterModule={setModuleFilter}
-              onSearch={setOperationalSearch}
               onOnlyMine={(value) => {
                 setOnlyMine(value);
                 if (value) setL2AssigneeFilter("");
               }}
               onResetFilters={() => {
                 const emptyFilters = emptyOperationalFilters();
+                setAssignedGroups(emptyFilters.assignedGroups);
+                setDistributorFilters(emptyFilters.distributors);
+                setL3AssignmentGroupFilters(emptyFilters.l3AssignmentGroups);
                 setL2AssigneeFilter(emptyFilters.l2Assignee);
                 setOperationalStatusFilter(emptyFilters.l2Status);
+                setServiceNowStatusFilter(emptyFilters.serviceNowStatus);
+                setServiceNowStatusCategoryFilter(emptyFilters.serviceNowStatusCategory);
                 setSeverityFilter(emptyFilters.severity);
+                setConditionFilter(emptyFilters.condition);
                 setMonitoringFlagFilter(emptyFilters.monitoringFlag);
                 setModuleFilter(emptyFilters.module);
                 setOperationalSearch(emptyFilters.search);
                 setOnlyMine(emptyFilters.onlyMine);
               }}
+              onToggleAssignedGroup={(group) => {
+                const nextSelection = toggleAssignedGroupSelection(assignedGroups, group);
+                setAssignedGroups(nextSelection);
+                if (!nextSelection.includes("L3")) setL3AssignmentGroupFilters([]);
+              }}
+              onToggleDistributor={(value) => setDistributorFilters((current) => toggleFilterValue(current, value))}
+              onToggleL3AssignmentGroup={(value) => setL3AssignmentGroupFilters((current) => toggleFilterValue(current, value))}
               onView={setDashboardView}
-              onOpen={openTicket}
+              onOpen={openTicketModal}
               onAllTickets={() => { setStatusFilter(""); setPriorityFilter(""); setSearch(""); setPage("tickets"); }}
             />
           )}
+          {page === "consultation" && (
+            <ConsultationDashboard
+              tickets={allOperationalTickets}
+              loading={loading}
+              error={error}
+              lastUpdatedAt={lastUpdatedAt}
+              onRefresh={() => void loadOperationalData()}
+            />
+          )}
+          {page === "workflow" && <WorkflowPage />}
           {page === "tickets" && (
             <TicketList
               tickets={tickets}
@@ -499,8 +879,13 @@ export default function App() {
           {page === "ticket" && selected && (
             <TicketDetailView
               ticket={selected}
+              devOpsProjectUrl={configuration?.azureDevOps.projectUrl ?? ""}
+              devOpsCreating={devOpsCreating}
+              devOpsAuthStatus={devOpsAuthStatus}
+              onCreateDevOpsItem={createDevOpsWorkItem}
+              onDevOpsLogin={loginDevOpsOperator}
+              onDevOpsLogout={logoutDevOpsOperator}
               onBack={() => setPage(detailReturnPage)}
-              onTransition={runTransition}
               onSaveNextAction={saveNextAction}
               onVerification={saveVerification}
             />
@@ -519,9 +904,123 @@ export default function App() {
               onReset={() => void resetConfiguration()}
             />
           )}
+          {page === "servicenow" && (
+            <ServiceNowSnapshotPage
+              snapshot={serviceNowSnapshot}
+              history={serviceNowImportHistory}
+              loading={serviceNowLoading}
+              historyLoading={serviceNowHistoryLoading}
+              error={serviceNowError}
+              notice={serviceNowNotice}
+              historyError={serviceNowHistoryError}
+              onImport={() => void importServiceNowSnapshot()}
+              onImportLatestDownload={() => void importLatestServiceNowDownload()}
+              onImportFile={(file) => void importServiceNowXlsx(file)}
+              onLoadMoreHistory={() => void loadServiceNowImportHistory(serviceNowImportHistory?.imports.length ?? 0)}
+            />
+          )}
+          {ticketModalOpen && selected && createPortal(
+            <div
+              className="ticket-modal-backdrop"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) closeTicketModal();
+              }}
+            >
+              <section className="ticket-detail-modal" role="dialog" aria-modal="true" aria-labelledby="ticket-detail-title" tabIndex={-1}>
+                <button className="ticket-modal-close" type="button" onClick={closeTicketModal} aria-label="Chiudi dettaglio ticket">×</button>
+                <div className="ticket-modal-content">
+                  {(error || notice) && (
+                    <div className={error ? "message error-message" : "message success-message"} role="status">
+                      <span>{error || notice}</span>
+                      <button onClick={() => { setError(""); setNotice(""); }} aria-label="Chiudi messaggio">×</button>
+                    </div>
+                  )}
+                  <TicketDetailView
+                    ticket={selected}
+                    modal
+                    devOpsProjectUrl={configuration?.azureDevOps.projectUrl ?? ""}
+                    devOpsCreating={devOpsCreating}
+                    devOpsAuthStatus={devOpsAuthStatus}
+                    onCreateDevOpsItem={createDevOpsWorkItem}
+                    onDevOpsLogin={loginDevOpsOperator}
+                    onDevOpsLogout={logoutDevOpsOperator}
+                    onBack={closeTicketModal}
+                    onSaveNextAction={saveNextAction}
+                    onVerification={saveVerification}
+                  />
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )}
         </div>
       </main>
     </div>
+  );
+}
+
+export function OperatorLoginPage({
+  loading, configured, statusError, onLogin,
+}: {
+  loading: boolean;
+  configured: boolean;
+  statusError: string;
+  onLogin: (username: string, password: string) => Promise<void>;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      await onLogin(username, password);
+    } catch (loginError) {
+      setError(getErrorMessage(loginError));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <main className="operator-login-screen">
+      <section className="operator-login-card" aria-labelledby="operator-login-title">
+        <div className="operator-login-brand">
+          <div className="brand-mark" aria-hidden="true">N</div>
+          <div>
+            <strong>NOVA Ticket Control Tower</strong>
+            <span>Gestione Applicativa L2</span>
+          </div>
+        </div>
+        <h1 id="operator-login-title">{loading ? "Verifica accesso…" : "Accedi all’applicativo"}</h1>
+        <p>Inserisci le credenziali dell’operatore configurate sul backend.</p>
+        {statusError && <div className="message error-message" role="alert">{statusError}</div>}
+        {!loading && !statusError && !configured && (
+          <div className="message error-message" role="alert">
+            Accesso non configurato. Imposta CONTROL_TOWER_USERNAME e CONTROL_TOWER_PASSWORD sul backend e riavvia l’API.
+          </div>
+        )}
+        {!loading && configured && !statusError && (
+          <form className="operator-login-form" onSubmit={(event) => void submitLogin(event)}>
+            <label>
+              Utente
+              <input autoComplete="username" required value={username} onChange={(event) => setUsername(event.target.value)} />
+            </label>
+            <label>
+              Password
+              <input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+            </label>
+            {error && <div className="message error-message" role="alert">{error}</div>}
+            <button className="button button-primary" type="submit" disabled={submitting}>
+              {submitting ? "Accesso in corso…" : "Accedi"}
+            </button>
+          </form>
+        )}
+      </section>
+    </main>
   );
 }
 
@@ -550,6 +1049,17 @@ export function ConfigurationPage({
     { key: "nextCheckReminderHours", label: "Anticipo promemoria prossimo controllo", description: "Avvisa quando il prossimo controllo è entro questa finestra.", max: 168 },
     { key: "retestOverdueGraceHours", label: "Retest pianificato scaduto", description: "Ore di tolleranza dopo l'orario pianificato prima dell'avviso.", max: 720 },
   ];
+  const groupCardFilterFields = [
+    { key: "assignment_group", label: "Gruppo assegnatario" },
+    { key: "internal_group", label: "Gruppo interno" },
+    { key: "distributor", label: "Distributore" },
+  ] as const;
+  const groupCardFilterModeOptions = [
+    { value: "equals", label: "Valore esatto" },
+    { value: "not_null", label: "Valorizzato (<> NULL)" },
+    { value: "or", label: "OR" },
+    { value: "and", label: "AND" },
+  ] as const;
 
   return (
     <div className="configuration-page">
@@ -567,6 +1077,187 @@ export function ConfigurationPage({
       {!loading && configuration && (
         <>
           <form className="settings-form" onSubmit={onSubmit}>
+            <section className="content-card settings-card">
+              <div className="card-title"><div><span className="card-kicker">COLLEGAMENTO ESTERNO</span><h2>Ticket SOGEI</h2></div></div>
+              <p className="settings-note">Inserisci l’URL base: il numero estratto da “Contratti CI” verrà aggiunto come ultimo segmento del percorso.</p>
+              <label className="settings-field">
+                <span>URL base ticket SOGEI</span>
+                <input
+                  className="settings-url-input"
+                  type="url"
+                  value={configuration.sogeiTicketUrlBase}
+                  placeholder="https://sogei.example/ticket"
+                  onChange={(event) => onChange((current) => ({ ...current, sogeiTicketUrlBase: event.target.value }))}
+                />
+                <small>Usa un URL http o https senza query o frammento; il numero viene aggiunto con “/”.</small>
+              </label>
+            </section>
+
+            <section className="content-card settings-card">
+              <div className="card-title"><div><span className="card-kicker">COLLEGAMENTO SVILUPPO</span><h2>Azure DevOps</h2></div></div>
+              <p className="settings-note">Il PAT è configurato solo sul backend tramite il secret <code>AZURE_DEVOPS_PAT</code>; non inserirlo qui. Per ora è configurato un target, con collegamenti separati per ticket per supportare più DevOps in futuro.</p>
+              <div className="settings-grid">
+                <label className="settings-field">
+                  <span>URL del progetto Azure DevOps</span>
+                  <input
+                    className="settings-url-input"
+                    type="url"
+                    value={configuration.azureDevOps.projectUrl}
+                    placeholder="https://dev.azure.com/organizzazione/progetto"
+                    onChange={(event) => onChange((current) => ({
+                      ...current,
+                      azureDevOps: { ...current.azureDevOps, projectUrl: event.target.value },
+                    }))}
+                  />
+                </label>
+                <label className="settings-field">
+                  <span>Tipo work item</span>
+                  <input
+                    required
+                    maxLength={64}
+                    value={configuration.azureDevOps.workItemType}
+                    onChange={(event) => onChange((current) => ({
+                      ...current,
+                      azureDevOps: { ...current.azureDevOps, workItemType: event.target.value },
+                    }))}
+                  />
+                </label>
+              </div>
+              <h3 className="settings-subheading">Mappatura ServiceNow → Azure DevOps</h3>
+              <div className="settings-grid">
+                <label className="settings-field">
+                  <span>Breve descrizione → Titolo · campo DevOps</span>
+                  <input value={configuration.azureDevOps.fieldMappings.title} onChange={(event) => onChange((current) => ({
+                    ...current,
+                    azureDevOps: {
+                      ...current.azureDevOps,
+                      fieldMappings: { ...current.azureDevOps.fieldMappings, title: event.target.value },
+                    },
+                  }))} />
+                </label>
+                <label className="settings-field">
+                  <span>Descrizione → Repro Steps · campo DevOps</span>
+                  <input value={configuration.azureDevOps.fieldMappings.reproSteps} onChange={(event) => onChange((current) => ({
+                    ...current,
+                    azureDevOps: {
+                      ...current.azureDevOps,
+                      fieldMappings: { ...current.azureDevOps.fieldMappings, reproSteps: event.target.value },
+                    },
+                  }))} />
+                </label>
+                <label className="settings-field">
+                  <span>Urgenza → Severity · campo DevOps</span>
+                  <input value={configuration.azureDevOps.fieldMappings.severity} onChange={(event) => onChange((current) => ({
+                    ...current,
+                    azureDevOps: {
+                      ...current.azureDevOps,
+                      fieldMappings: { ...current.azureDevOps.fieldMappings, severity: event.target.value },
+                    },
+                  }))} />
+                </label>
+                <label className="settings-field">
+                  <span>Tag · campo DevOps</span>
+                  <input value={configuration.azureDevOps.fieldMappings.tags} onChange={(event) => onChange((current) => ({
+                    ...current,
+                    azureDevOps: {
+                      ...current.azureDevOps,
+                      fieldMappings: { ...current.azureDevOps.fieldMappings, tags: event.target.value },
+                    },
+                  }))} />
+                </label>
+                <label className="settings-field">
+                  <span>Tag fissi (separati da virgola)</span>
+                  <input value={configuration.azureDevOps.tags} onChange={(event) => onChange((current) => ({
+                    ...current,
+                    azureDevOps: { ...current.azureDevOps, tags: event.target.value },
+                  }))} />
+                  <small>Il numero RITM del ticket viene aggiunto automaticamente.</small>
+                </label>
+              </div>
+              <h3 className="settings-subheading">Mappatura Urgenza → Severity</h3>
+              <div className="settings-grid">
+                {(["1", "2", "3", "4"] as const).map((urgency) => (
+                  <label className="settings-field" key={urgency}>
+                    <span>Urgenza ServiceNow {urgency}</span>
+                    <input
+                      required
+                      maxLength={64}
+                      value={configuration.azureDevOps.severityMapping[urgency]}
+                      onChange={(event) => onChange((current) => ({
+                        ...current,
+                        azureDevOps: {
+                          ...current.azureDevOps,
+                          severityMapping: {
+                            ...current.azureDevOps.severityMapping,
+                            [urgency]: event.target.value,
+                          },
+                        },
+                      }))}
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
+
+            <section className="content-card settings-card">
+              <div className="card-title"><div><span className="card-kicker">QUADRO OPERATIVO</span><h2>Filtri delle card L1, L2 e L3</h2></div></div>
+              <p className="settings-note">Per ciascun campo scegli un valore esatto, “valorizzato (&lt;&gt; NULL)”, OR oppure AND. Per OR/AND separa i valori con virgole; AND richiede che il campo contenga tutti i termini.</p>
+              <div className="settings-group-filter-list">
+                {ASSIGNED_GROUP_FILTERS.map((group) => (
+                  <div className="settings-group-filter" key={group}>
+                    <h3>{group}</h3>
+                    <div className="settings-group-filter-fields">
+                      {groupCardFilterFields.map(({ key, label }) => (
+                        <div className="settings-group-filter-field" key={key}>
+                          <strong>{label}</strong>
+                          <select
+                            aria-label={`Operatore ${label} per ${group}`}
+                            value={configuration.groupCardFilterModes[group][key]}
+                            onChange={(event) => {
+                              const mode = groupCardFilterModeOptions.find(({ value }) => value === event.target.value)?.value;
+                              if (!mode) return;
+                              onChange((current) => ({
+                                ...current,
+                                groupCardFilterModes: {
+                                  ...current.groupCardFilterModes,
+                                  [group]: { ...current.groupCardFilterModes[group], [key]: mode },
+                                },
+                              }));
+                            }}
+                          >
+                            {groupCardFilterModeOptions.map(({ value, label: modeLabel }) => (
+                              <option key={value} value={value}>{modeLabel}</option>
+                            ))}
+                          </select>
+                          <input
+                            aria-label={`Valore/i ${label} per ${group}`}
+                            maxLength={255}
+                            disabled={configuration.groupCardFilterModes[group][key] === "not_null"}
+                            required={
+                              configuration.groupCardFilterModes[group][key] === "or"
+                              || configuration.groupCardFilterModes[group][key] === "and"
+                            }
+                            placeholder="Valore singolo o separato da virgole"
+                            value={configuration.groupCardFilters[group][key]}
+                            onChange={(event) => onChange((current) => ({
+                              ...current,
+                              groupCardFilters: {
+                                ...current.groupCardFilters,
+                                [group]: {
+                                  ...current.groupCardFilters[group],
+                                  [key]: event.target.value,
+                                },
+                              },
+                            }))}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
             <section className="content-card settings-card">
               <div className="card-title"><div><span className="card-kicker">CONTROLLO OPERATIVO · L2</span><h2>Soglie operative L2</h2></div></div>
               <p className="settings-note">Queste soglie sono regole operative interne della Control Tower e non rappresentano SLA contrattuali.</p>
@@ -680,12 +1371,56 @@ export function ConfigurationPage({
   );
 }
 
+export function WorkflowPage() {
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">CONTROL TOWER · PROCEDURA</div>
+          <h1>Flusso operativo</h1>
+          <p>Passaggi L2, L3 e SOGEI fino alla verifica finale e chiusura ServiceNow.</p>
+        </div>
+      </div>
+      <section className="workflow-page" aria-label="Flusso operativo L2, L3 e SOGEI">
+        <div className="workflow-steps">
+          <article>
+            <h3>1 · L2 — test in sviluppo</h3>
+            <p><b>Esito OK:</b> TCS tag OK e CLOSED; DevOps SOGEI RESOLVED e avvisa il segnalante.</p>
+            <p><b>ServiceNow:</b> Attesa Distributore, Teleconsys Spa, ID ticket SOGEI.</p>
+            <p><b>Esito KO:</b> TCS tag KO e stato NEW.</p>
+          </article>
+          <article>
+            <h3>2 · L3 — package e collaudo</h3>
+            <p>Il developer rilascia su collaudo IAC e integrato; TCS tag <code>in_test_ads</code> e data rilascio.</p>
+            <p>ServiceNow: distributore Teleconsys Spa → SOGEI; gruppo interno NOVA L3 ADS → SOGEI ADS.</p>
+            <p>SOGEI riceve la notifica per il rilascio.</p>
+          </article>
+          <article>
+            <h3>3 · SOGEI — validazione e produzione</h3>
+            <p>ServiceNow: distributore SOGEI → CAPGEMINI; gruppo interno SOGEI ADS → NOVA L3 ADS.</p>
+            <p>Il valore CAPGEMINI è indicato nel flusso come da definire.</p>
+          </article>
+          <article>
+            <h3>4 · L2 — verifica finale</h3>
+            <p>Individua CAPGEMINI e testa in validazione.</p>
+            <p><b>Solo con esito OK:</b> DevOps SOGEI CLOSED e ServiceNow COMPLETATO.</p>
+            <p><b>Esito KO:</b> gestione non specificata nel flusso ricevuto.</p>
+          </article>
+        </div>
+        <p className="workflow-warning">
+          CLOSED su DevOps TCS dopo il test in sviluppo non significa COMPLETATO su ServiceNow: la chiusura arriva dopo l’esito OK della verifica finale L2.
+        </p>
+      </section>
+    </>
+  );
+}
+
 export function Dashboard({
-  summary, error, attentionTickets, allTickets, loading, lastUpdatedAt, filters, view,
-  onRefresh, onFilterAssignee, onFilterStatus, onFilterSeverity, onFilterFlag,
-  onFilterModule, onSearch, onOnlyMine, onResetFilters, onView, onOpen, onAllTickets,
+  error, attentionTickets, allTickets, loading, lastUpdatedAt, filters, view, includeCompletedTickets,
+  sogeiTicketUrlBase = "",
+  onRefresh, onToggleAssignedGroup, onFilterServiceNowStatusCategory, onFilterSeverity,
+  onToggleDistributor, onToggleL3AssignmentGroup, onOnlyMine, onResetFilters, onView, onOpen, onAllTickets, onIncludeCompletedTickets,
 }: {
-  summary: OperationalSummary | null;
   error: string;
   attentionTickets: MonitoredTicket[];
   allTickets: MonitoredTicket[];
@@ -693,69 +1428,75 @@ export function Dashboard({
   lastUpdatedAt: string | null;
   filters: OperationalFilters;
   view: DashboardView;
+  includeCompletedTickets: boolean;
+  sogeiTicketUrlBase?: string;
   onRefresh: () => void;
-  onFilterAssignee: (value: string) => void;
-  onFilterStatus: (value: string) => void;
+  onToggleAssignedGroup: (group: AssignedGroupFilter) => void;
+  onFilterServiceNowStatusCategory: (value: ServiceNowStatusCardKey) => void;
+  onToggleDistributor: (value: string) => void;
+  onToggleL3AssignmentGroup: (value: string) => void;
   onFilterSeverity: (value: string) => void;
-  onFilterFlag: (value: MonitoringFlag | "") => void;
-  onFilterModule: (value: string) => void;
-  onSearch: (value: string) => void;
   onOnlyMine: (value: boolean) => void;
   onResetFilters: () => void;
   onView: (value: DashboardView) => void;
   onOpen: (id: number) => void;
   onAllTickets: () => void;
+  onIncludeCompletedTickets: (value: boolean) => void;
 }) {
-  const metricGroups = useMemo(() => [
-    {
-      key: "perimeter",
-      title: "Perimetro",
-      metrics: [
-        { label: "Ticket aperti L2", value: summary?.open_l2, style: "gray", hint: "Totale non chiusi", zeroHint: "Nessun ticket aperto" },
-      ],
-    },
-    {
-      key: "immediate",
-      title: "Attenzione immediata",
-      metrics: [
-        { label: "SLA DEMO superati", value: summary?.sla_demo_breached, style: "red", hint: "Richiedono attenzione", zeroHint: "Nessuno SLA DEMO superato" },
-        { label: "SLA DEMO a rischio", value: summary?.sla_demo_at_risk, style: "orange", hint: "Richiedono attenzione", zeroHint: "Nessuno SLA DEMO a rischio" },
-        { label: "Verifiche KO", value: summary?.verification_failed, style: "red", hint: "Da rilavorare", zeroHint: "Nessuna verifica KO" },
-        { label: "Azioni scadute", value: summary?.action_overdue, style: "orange", hint: "Prossimo controllo superato", zeroHint: "Nessuna azione scaduta" },
-        { label: "Retest scaduti", value: summary?.retest_overdue, style: "orange", hint: "Richiedono attenzione", zeroHint: "Nessun retest scaduto" },
-      ],
-    },
-    {
-      key: "l2",
-      title: "Attività L2",
-      metrics: [
-        { label: "In attesa verifica L2", value: summary?.waiting_l2_verification, style: "blue", hint: "Soluzione da validare", zeroHint: "Nessuna verifica L2 in attesa" },
-        { label: "Retest oggi", value: summary?.retest_due_today, style: "blue", hint: "Pianificati per oggi", zeroHint: "Nessun retest previsto oggi" },
-        { label: "Senza prossima azione", value: summary?.action_missing, style: "blue", hint: "Richiedono pianificazione", zeroHint: "Tutti i ticket hanno un'azione" },
-        { label: "Pianificazione incompleta", value: summary?.planning_incomplete, style: "blue", hint: "Completare i dati operativi", zeroHint: "Pianificazione completa" },
-        { label: "Promemoria controllo", value: summary?.next_check_reminder, style: "blue", hint: `Anticipo: ${summary?.configuration.next_check_reminder_hours ?? "—"}h`, zeroHint: "Nessun promemoria dovuto" },
-      ],
-    },
-    {
-      key: "monitoring",
-      title: "Monitoraggio",
-      metrics: [
-        { label: "In attesa L3", value: summary?.waiting_l3, style: "violet", hint: "Risposta o rilascio", zeroHint: "Nessun ticket in attesa L3" },
-        { label: "Ticket inattivi", value: summary?.inactive_ticket, style: "violet", hint: `Soglia: ${summary?.configuration.inactive_after_hours ?? "—"}h`, zeroHint: "Nessun ticket inattivo" },
-      ],
-    },
-  ], [summary]);
+  const countedTickets = useMemo(
+    () => includeCompletedTickets
+      ? allTickets
+      : allTickets.filter((ticket) => !isCompletedTicket(ticket)),
+    [allTickets, includeCompletedTickets],
+  );
+  const serviceNowStatusCounts = useMemo(() => {
+    const counts = Object.fromEntries(SERVICENOW_STATUS_CARDS.map(({ key }) => [key, 0])) as Record<
+      (typeof SERVICENOW_STATUS_CARDS)[number]["key"],
+      number
+    >;
+    for (const ticket of countedTickets) {
+      const key = getServiceNowStatusCardKey(ticket.servicenow_status);
+      if (key) counts[key] += 1;
+    }
+    return counts;
+  }, [countedTickets]);
+  const severityDistribution = useMemo(() => getSeverityDistribution(countedTickets), [countedTickets]);
   const options = useMemo(() => {
     const tickets = allTickets;
-    return {
-      assignees: [...new Set(tickets.map((ticket) => ticket.l2_assignee).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it")),
-      severities: [...new Set(tickets.map((ticket) => ticket.severity).filter(Boolean))].sort(),
-      modules: [...new Set(tickets.map((ticket) => ticket.nova_module).filter(Boolean))].sort((a, b) => a.localeCompare(b, "it")),
-    };
+    return [...new Set(tickets
+      .filter((ticket) => getServiceNowStatusCardKey(ticket.servicenow_status) === "waiting_distributor")
+      .map((ticket) => ticket.distributor.trim())
+      .filter(Boolean))].sort((a, b) => a.localeCompare(b, "it"));
   }, [allTickets]);
+  const l3AssignmentGroups = useMemo(() => {
+    const l3Tickets = filterOperationalTickets(allTickets, {
+      ...emptyOperationalFilters(),
+      assignedGroups: ["L3"],
+      groupCardFilters: filters.groupCardFilters,
+      groupCardFilterModes: filters.groupCardFilterModes,
+    }, true);
+    return [...new Set(l3Tickets.map((ticket) => ticket.assignment_group.trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "it"));
+  }, [allTickets, filters.groupCardFilters, filters.groupCardFilterModes]);
   const visibleTickets = useMemo(
-    () => filterOperationalTickets(view === "all" ? allTickets : attentionTickets, filters),
-    [allTickets, attentionTickets, filters, view],
+    () => filterOperationalTickets(
+      view === "all" || includeCompletedTickets ? allTickets : attentionTickets,
+      filters,
+      includeCompletedTickets,
+    ),
+    [allTickets, attentionTickets, filters, includeCompletedTickets, view],
+  );
+  const assignedGroupCounts = useMemo(
+    () => Object.fromEntries(ASSIGNED_GROUP_FILTERS.map((group) => [
+      group,
+      filterOperationalTickets(allTickets, {
+        ...emptyOperationalFilters(),
+        assignedGroups: [group],
+        groupCardFilters: filters.groupCardFilters,
+        groupCardFilterModes: filters.groupCardFilterModes,
+      }).length,
+    ])) as Record<AssignedGroupFilter, number>,
+    [allTickets, filters.groupCardFilters],
   );
   const groups = useMemo(() => groupOperationalTickets(visibleTickets), [visibleTickets]);
   const sections: Array<{ key: QueueSection; title: string; description: string }> = [
@@ -770,82 +1511,142 @@ export function Dashboard({
     <>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">PANORAMICA OPERATIVA · OPERATORE DEMO: {DEMO_OPERATOR}</div>
-          <h1>Le mie attività di oggi</h1>
-          <p>Priorità, verifiche e attività da presidiare nella coda L2</p>
+          <div className="eyebrow">CONTROL TOWER · VISTA COMPLESSIVA</div>
+          <h1>Quadro operativo</h1>
+          <p>Ticket aperti, gruppi assegnatari e priorità di presidio in un’unica vista.</p>
         </div>
         <div className="dashboard-actions">
+          <label className="dashboard-completed-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Includi ticket completati nei conteggi del quadro operativo"
+              checked={includeCompletedTickets}
+              onChange={(event) => onIncludeCompletedTickets(event.target.checked)}
+            />
+            <span>Includi ticket completati</span>
+          </label>
+            <label className="dashboard-completed-toggle">
+              <input
+                type="checkbox"
+                aria-label="Solo le mie attività"
+                checked={filters.onlyMine}
+                onChange={(event) => onOnlyMine(event.target.checked)}
+              />
+              <span>Solo le mie attività</span>
+            </label>
           <button className="button button-secondary" onClick={onAllTickets}>Apri elenco ticket <span>→</span></button>
+            <button className="button button-secondary" onClick={onResetFilters}>Azzera filtri</button>
           <button className="button button-primary" onClick={onRefresh} disabled={loading} aria-busy={loading}>
             {loading ? "Aggiornamento…" : "Aggiorna dati"}
           </button>
         </div>
       </div>
 
-      <div className="section-heading">
-        <div><h2>Indicatori operativi</h2><span className="section-subtitle">Conteggi calcolati dal backend · Soglie SLA DEMO</span></div>
-        <span className="demo-label">SLA DEMO</span>
-      </div>
-      <div className="metric-groups">
-        {metricGroups.map((group) => (
-          <section className={`metric-category metric-category-${group.key}`} key={group.key} aria-labelledby={`metric-group-${group.key}`}>
-            <h3 id={`metric-group-${group.key}`}>{group.title}</h3>
-            <div className="metric-grid">
-              {group.metrics.map((metric) => (
-                <div className={`metric-card${!loading && metric.value === 0 ? " metric-card-zero" : ""}`} key={metric.label}>
-                  <div className="metric-top">
-                    <span>{metric.label}</span>
-                    <i className={`metric-icon ${metric.style}`} aria-hidden="true">{metric.style === "red" || metric.style === "orange" ? "!" : "·"}</i>
-                  </div>
-                  <strong className={metric.value !== undefined && metric.value > 0 && (metric.style === "red" || metric.style === "orange") ? `metric-value alert alert-${metric.style}` : "metric-value"}>
-                    {loading || metric.value === undefined ? "—" : metric.value}
-                  </strong>
-                  <small>{!loading && metric.value === 0 ? metric.zeroHint ?? metric.hint : metric.hint}</small>
-                </div>
-              ))}
+      <section className="assigned-groups" aria-label="Filtri per gruppi assegnatari">
+        <div className="service-status-grid assigned-group-grid" role="group" aria-label="Seleziona gruppi assegnatari">
+          {ASSIGNED_GROUP_FILTERS.map((group) => {
+            const selected = filters.assignedGroups.includes(group);
+            const description = group === "L3"
+              ? "NOVA L3 ADS · Gruppo Interno"
+              : `ASSISTENZA NOVA ${group} ADS · Gruppo Assegnatario`;
+            return (
+              <button
+                type="button"
+                key={group}
+                className={`service-status-card assigned-group-card${selected ? " selected" : ""}`}
+                aria-pressed={selected}
+                onClick={() => onToggleAssignedGroup(group)}
+              >
+                <span className="service-status-copy"><strong>{group}</strong><span>{description}</span></span>
+                <strong>{assignedGroupCounts[group]}</strong>
+              </button>
+            );
+          })}
+        </div>
+        {filters.assignedGroups.includes("L3") && (
+          <div className="dashboard-value-filters" role="group" aria-label="Filtra L3 per gruppo assegnatario">
+            <span>Gruppi assegnatari</span>
+            <div className="dashboard-value-badges">
+              {l3AssignmentGroups.length ? l3AssignmentGroups.map((group) => (
+                <button
+                  type="button"
+                  className={`dashboard-value-badge${filters.l3AssignmentGroups.includes(group) ? " selected" : ""}`}
+                  key={group}
+                  aria-pressed={filters.l3AssignmentGroups.includes(group)}
+                  onClick={() => onToggleL3AssignmentGroup(group)}
+                >
+                  {group}
+                </button>
+              )) : <span className="dashboard-value-empty">Nessun gruppo assegnatario disponibile</span>}
             </div>
-          </section>
-        ))}
-      </div>
+          </div>
+        )}
+      </section>
+
+      <section className="service-status-overview" aria-label="Filtri per stato ServiceNow">
+        <div className="service-status-grid">
+          {SERVICENOW_STATUS_CARDS.map(({ key, label, description }) => (
+            <button
+              type="button"
+              className={`service-status-card service-status-${key}${filters.serviceNowStatusCategory === key ? " selected" : ""}`}
+              key={key}
+              aria-pressed={filters.serviceNowStatusCategory === key}
+              onClick={() => onFilterServiceNowStatusCategory(key)}
+            >
+              <span className="service-status-copy"><strong>{label}</strong><span>{description}</span></span>
+              <strong>{loading ? "—" : serviceNowStatusCounts[key]}</strong>
+            </button>
+          ))}
+        </div>
+        {filters.serviceNowStatusCategory === "waiting_distributor" && (
+          <div className="dashboard-value-filters" role="group" aria-label="Filtra attesa distributore">
+            <span>Distributori</span>
+            <div className="dashboard-value-badges">
+              {options.length ? options.map((distributor) => (
+                <button
+                  type="button"
+                  className={`dashboard-value-badge${filters.distributors.includes(distributor) ? " selected" : ""}`}
+                  key={distributor}
+                  aria-pressed={filters.distributors.includes(distributor)}
+                  onClick={() => onToggleDistributor(distributor)}
+                >
+                  {distributor}
+                </button>
+              )) : <span className="dashboard-value-empty">Nessun distributore disponibile</span>}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="severity-overview" aria-label="Filtri per severità">
+        {severityDistribution.length ? (
+          <div className="service-status-grid severity-status-grid" role="group" aria-label="Filtra per severità">
+            {severityDistribution.map(({ severity, count }, index) => (
+              <button
+                type="button"
+                className={`service-status-card severity-status-card severity-status-${index % 4}${filters.severity === severity ? " selected" : ""}`}
+                key={severity}
+                aria-pressed={filters.severity === severity}
+                aria-label={`Filtra per severità ${severity}: ${count} ticket`}
+                onClick={() => onFilterSeverity(filters.severity === severity ? "" : severity)}
+              >
+                <span className="service-status-copy"><strong>{severity}</strong></span>
+                <strong>{count}</strong>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="severity-empty">Nessun dato di severità disponibile.</p>
+        )}
+      </section>
 
       <div className="section-heading queue-heading">
-        <div><h2>Coda operativa</h2><span className="section-subtitle">{lastUpdatedAt ? `Ultimo aggiornamento riuscito: ${formatDate(lastUpdatedAt)}` : "Dati non ancora aggiornati"}</span></div>
+        <div><h2>Coda attività</h2><span className="section-subtitle">{lastUpdatedAt ? `Ultimo aggiornamento riuscito: ${formatDate(lastUpdatedAt)}` : "Dati non ancora aggiornati"}</span></div>
         <div className="view-switch" role="group" aria-label="Vista della coda">
           <button className={view === "grouped" ? "selected" : ""} aria-pressed={view === "grouped"} onClick={() => onView("grouped")}>Raggruppata</button>
           <button className={view === "all" ? "selected" : ""} aria-pressed={view === "all"} onClick={() => onView("all")}>Tutta la coda</button>
         </div>
-      </div>
-      <div className="operational-filters">
-        <label>Assegnatario L2
-          <select value={filters.l2Assignee} onChange={(event) => onFilterAssignee(event.target.value)} disabled={filters.onlyMine}>
-            <option value="">Tutti</option>{options.assignees.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
-        <label>Stato operativo L2
-          <select value={filters.l2Status} onChange={(event) => onFilterStatus(event.target.value)}>
-            <option value="">Tutti gli stati</option>{TICKET_STATUSES.map((status) => <option value={status} key={status}>{STATUS_LABELS[status]}</option>)}
-          </select>
-        </label>
-        <label>Severity
-          <select value={filters.severity} onChange={(event) => onFilterSeverity(event.target.value)}>
-            <option value="">Tutte</option>{options.severities.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
-        <label>Monitoring flag
-          <select value={filters.monitoringFlag} onChange={(event) => onFilterFlag(event.target.value as MonitoringFlag | "")}>
-            <option value="">Tutti i flag</option>{MONITORING_FLAGS.map((flag) => <option value={flag} key={flag}>{monitoringFlagLabels[flag]}</option>)}
-          </select>
-        </label>
-        <label>Modulo NOVA
-          <select value={filters.module} onChange={(event) => onFilterModule(event.target.value)}>
-            <option value="">Tutti i moduli</option>{options.modules.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
-        <label className="operational-search">Ricerca testuale
-          <input value={filters.search} onChange={(event) => onSearch(event.target.value)} placeholder="Numero, titolo, modulo, azione…" />
-        </label>
-        <label className="only-mine-filter"><input type="checkbox" checked={filters.onlyMine} onChange={(event) => onOnlyMine(event.target.checked)} /> Solo le mie attività</label>
-        <button className="button button-secondary reset-filters" onClick={onResetFilters}>Azzera filtri</button>
       </div>
       <p className="results-count operational-results" aria-live="polite">{visibleTickets.length} {visibleTickets.length === 1 ? "risultato" : "risultati"}</p>
       {loading && <div className="queue-state" role="status">Caricamento delle attività…</div>}
@@ -856,7 +1657,7 @@ export function Dashboard({
       {!loading && !error && visibleTickets.length > 0 && (view === "all" ? (
         <section className="all-queue-list" aria-label="Tutta la coda">
           {sortByOperationalAttention(visibleTickets).map((ticket) => (
-            <OperationalTicketCard key={ticket.id} ticket={ticket} section={getQueueSection(ticket)} onOpen={onOpen} />
+            <OperationalTicketCard key={ticket.id} ticket={ticket} section={getQueueSection(ticket)} onOpen={onOpen} sogeiTicketUrlBase={sogeiTicketUrlBase} />
           ))}
         </section>
       ) : (
@@ -865,7 +1666,7 @@ export function Dashboard({
             <section className="operational-section" key={key} aria-labelledby={`section-${key}`}>
               <div className="operational-section-heading"><div><h3 id={`section-${key}`}>{title}</h3><p>{description}</p></div><span>{groups[key].length}</span></div>
               <div className="operational-card-list">{groups[key].map((ticket) => (
-                <OperationalTicketCard key={ticket.id} ticket={ticket} section={key} onOpen={onOpen} />
+                <OperationalTicketCard key={ticket.id} ticket={ticket} section={key} onOpen={onOpen} sogeiTicketUrlBase={sogeiTicketUrlBase} />
               ))}</div>
             </section>
           ))}
@@ -876,66 +1677,65 @@ export function Dashboard({
 }
 
 function OperationalTicketCard({
-  ticket, section, onOpen,
+  ticket, section, onOpen, sogeiTicketUrlBase,
 }: {
   ticket: MonitoredTicket;
   section: QueueSection;
   onOpen: (id: number) => void;
+  sogeiTicketUrlBase: string;
 }) {
-  const indicator: Record<QueueSection, { label: string; icon: string }> = {
-    urgent: { label: "Urgente", icon: "!" },
-    verify: { label: "Da verificare", icon: "✓" },
-    monitor: { label: "Da monitorare", icon: "◷" },
-    plan: { label: "Da pianificare", icon: "◇" },
-    regular: { label: "Regolare", icon: "✓" },
-  };
-  const state = indicator[section];
-  const indicatorTone = section === "urgent"
-    ? ticket.monitoring_flags.sla_breached || ticket.monitoring_flags.verification_failed
-      ? "urgent-critical"
-      : "urgent-warning"
-    : section;
+  const serviceNowState = SERVICENOW_STATUS_CARDS.find(
+    ({ key }) => key === getServiceNowStatusCardKey(ticket.servicenow_status),
+  );
+  const condition = getTicketCondition(ticket);
+  const conditionStyle = getTicketConditionStyle(condition);
+  const attentionReason = ticket.attention_reasons[0];
+  const sogeiReference = getSogeiTicketReference(ticket.contracts_ci, sogeiTicketUrlBase);
   return (
-    <article className={`operational-ticket ticket-${section} ${section === "urgent" ? `ticket-${indicatorTone}` : ""}`}>
+    <article className={`operational-ticket ticket-${section}`}>
       <div className="ticket-card-head">
-        <span className={`attention-indicator indicator-${indicatorTone}`} role="status" aria-label={`Classificazione: ${state.label}`}>
-          <span aria-hidden="true">{state.icon}</span> {state.label}
-        </span>
-        <button className="ticket-open-link" onClick={() => onOpen(ticket.id)} aria-label={`Apri dettaglio ${ticket.number}`}>Apri dettaglio <span aria-hidden="true">→</span></button>
+        <div className="ticket-card-states">
+          <span className="servicenow-status">{serviceNowState?.label ?? (ticket.servicenow_status || "Non importato")}</span>
+          <span className={`servicenow-status ticket-condition-badge${conditionStyle}`}>{condition}</span>
+          <span className={priorityClass(ticket.urgency)}>{formatUrgency(ticket.urgency)}</span>
+        </div>
+        <button className="ticket-open-link" onClick={() => onOpen(ticket.id)} aria-label={`Apri dettaglio ${ticket.number}`}>Dettaglio <span aria-hidden="true">→</span></button>
       </div>
       <div className="ticket-card-main">
         <section className="ticket-card-identity" aria-label="Identità ticket">
           <strong>{ticket.number}</strong>
           <h4>{ticket.title}</h4>
-          <span className="ticket-module">{ticket.nova_module}</span>
-          <div className="ticket-card-states">
-            <span className="servicenow-status">ServiceNow: {ticket.servicenow_status}</span>
-            <span className={statusClass(ticket.l2_monitoring_status)}>L2: {STATUS_LABELS[ticket.l2_monitoring_status]}</span>
-            <span className={priorityClass(ticket.priority)}>{ticket.severity} · {ticket.priority}</span>
+          {ticket.nova_module && <span className="ticket-module">{ticket.nova_module}</span>}
+          <div className="ticket-card-routing">
+            <span><b>Gruppo</b>{ticket.assignment_group || "Non assegnato"}</span>
+            {ticket.internal_group && <span><b>Gruppo interno L3</b>{ticket.internal_group}</span>}
+            {ticket.distributor && <span><b>Distributore</b>{ticket.distributor}</span>}
+            <span><b>Assegnato a (ServiceNow)</b>{ticket.servicenow_assigned_to || "—"}</span>
+            {sogeiReference && (
+              <span className="ticket-sogei-id">
+                <b>ID SOGEI</b>
+                {sogeiReference.url
+                  ? <a href={sogeiReference.url} target="_blank" rel="noopener noreferrer">{sogeiReference.id}</a>
+                  : sogeiReference.id}
+              </span>
+            )}
           </div>
-          <div className="ticket-card-context">
-            <span><b>Assegnatario L2</b>{ticket.l2_assignee}</span>
-            <span><b>Tempo nello stato</b>{formatElapsed(ticket.status_since)}</span>
-            <span><b>Ultima attività</b>{formatElapsed(ticket.last_activity_at)}</span>
-            <span><b>SLA DEMO</b>{ticket.sla_metrics.consumed_percent === null ? "Non configurato" : `${Math.round(ticket.sla_metrics.consumed_percent)}% consumato`}</span>
-          </div>
-        </section>
-        <section className="attention-reasons" aria-label="Motivi di attenzione">
-          <strong>Richiede attenzione perché:</strong>
-          {ticket.attention_reasons.length ? <ul>{ticket.attention_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : <p>Nessun motivo di attenzione attivo.</p>}
         </section>
         <section className="ticket-card-next-step" aria-label="Prossimo passo operativo">
-          <strong>Prossimo passo</strong>
-          <p>{ticket.next_action?.trim() || "Non pianificata"}</p>
-          <dl>
-            <div><dt>Responsabile</dt><dd>{ticket.next_action_owner || "Non assegnato"}</dd></div>
-            <div><dt>Prossimo controllo</dt><dd>{formatDate(ticket.next_check_at)}</dd></div>
-          </dl>
+          <div className="ticket-card-next-heading">
+            <strong>Prossima azione</strong>
+            {attentionReason && (
+              <span className="ticket-card-alert" title={ticket.attention_reasons.join("; ")}>
+                {attentionReason}{ticket.attention_reasons.length > 1 ? ` +${ticket.attention_reasons.length - 1}` : ""}
+              </span>
+            )}
+          </div>
+          <p>{getFlowNextAction(ticket)}</p>
+          <div className="ticket-card-next-meta">
+            <span><b>Responsabile</b>{ticket.next_action_owner || "—"}</span>
+            <span><b>Prossimo controllo</b>{formatDate(ticket.next_check_at)}</span>
+          </div>
         </section>
-        <div className="ticket-card-score">
-          <span>Priorità operativa interna</span>
-          <strong>{ticket.operational_attention_score}</strong>
-        </div>
       </div>
     </article>
   );
@@ -1072,33 +1872,46 @@ export function TicketHistoryPage({
       {!loading && !error && visibleTickets.length > 0 && (
         <section className="history-results-list" aria-label="Ticket chiusi">
           {visibleTickets.map((ticket) => (
-            <article className="history-ticket-card" key={ticket.id}>
-              <div className="history-ticket-heading">
-                <div>
-                  <button type="button" className="history-ticket-link" onClick={() => onOpen(ticket.id)}>
-                    {ticket.number} · {ticket.title}
-                  </button>
-                  <p>{ticket.description}</p>
+            <article className="operational-ticket ticket-regular history-ticket-card" key={ticket.id}>
+              <div className="ticket-card-head">
+                <div className="ticket-card-states">
+                  <span className="servicenow-status">{ticket.servicenow_status || "Stato non disponibile"}</span>
+                  <span className="servicenow-status ticket-condition-badge ticket-condition-closed">TICKET CHIUSO</span>
+                  <span className="severity-badge">Severity {ticket.severity || "—"}</span>
                 </div>
-                <span className="history-closed-label">TICKET CHIUSO</span>
+                <button
+                  type="button"
+                  className="ticket-open-link"
+                  aria-label={`Apri dettaglio ${ticket.number}`}
+                  onClick={() => onOpen(ticket.id)}
+                >
+                  Dettaglio <span aria-hidden="true">→</span>
+                </button>
               </div>
-              <div className="history-ticket-facts">
-                <div><span>Modulo NOVA</span><b>{ticket.nova_module || "—"}</b></div>
-                <div><span>Categoria</span><b>{[ticket.category, ticket.subcategory].filter(Boolean).join(" / ") || "—"}</b></div>
-                <div><span>Severity</span><b>{ticket.severity || "—"}</b></div>
-                <div><span>Assegnatario L2</span><b>{ticket.l2_assignee || "—"}</b></div>
-                <div><span>Data apertura</span><b>{formatDate(ticket.opened_at)}</b></div>
-                <div><span>Data chiusura</span><b>{formatDate(ticket.closed_at)}</b></div>
-                <div><span>Stato ServiceNow</span><b>{ticket.servicenow_status || "—"}</b></div>
-                <div><span>Ultima verifica L2</span><b>
-                  {ticket.latest_verification_outcome
-                    ? `${ticket.latest_verification_outcome} · ${formatDate(ticket.latest_verification_at)}`
-                    : "Nessuna verifica disponibile"}
-                </b></div>
-                {ticket.latest_verification_notes && <div className="history-verification-notes"><span>Esito ultima verifica</span><b>{ticket.latest_verification_notes}</b></div>}
-                {(ticket.l3_group || ticket.ado_id) && <div><span>Riferimento L3</span><b>{[ticket.l3_group, ticket.ado_id].filter(Boolean).join(" · ")}</b></div>}
+              <div className="ticket-card-main history-ticket-main">
+                <section className="ticket-card-identity" aria-label="Identità ticket">
+                  <strong>{ticket.number}</strong>
+                  <h4>{ticket.title}</h4>
+                  {ticket.nova_module && <span className="ticket-module">{ticket.nova_module}</span>}
+                  <p className="history-ticket-description">{ticket.description}</p>
+                </section>
+                <section className="ticket-card-next-step history-ticket-summary" aria-label="Riepilogo storico ticket">
+                  <div className="ticket-card-next-heading"><strong>Dati e verifiche</strong></div>
+                  <div className="history-ticket-facts">
+                    <div><span>Categoria</span><b>{[ticket.category, ticket.subcategory].filter(Boolean).join(" / ") || "—"}</b></div>
+                    <div><span>Assegnatario L2</span><b>{ticket.l2_assignee || "—"}</b></div>
+                    <div><span>Data apertura</span><b>{formatDate(ticket.opened_at)}</b></div>
+                    <div><span>Data chiusura</span><b>{formatDate(ticket.closed_at)}</b></div>
+                    <div><span>Ultima verifica L2</span><b>
+                      {ticket.latest_verification_outcome
+                        ? `${ticket.latest_verification_outcome} · ${formatDate(ticket.latest_verification_at)}`
+                        : "Nessuna verifica disponibile"}
+                    </b></div>
+                    {ticket.latest_verification_notes && <div className="history-verification-notes"><span>Esito ultima verifica</span><b>{ticket.latest_verification_notes}</b></div>}
+                    {(ticket.l3_group || ticket.ado_id) && <div><span>Riferimento L3</span><b>{[ticket.l3_group, ticket.ado_id].filter(Boolean).join(" · ")}</b></div>}
+                  </div>
+                </section>
               </div>
-              <button type="button" className="history-open-button" onClick={() => onOpen(ticket.id)}>Apri dettaglio in sola lettura</button>
             </article>
           ))}
         </section>
@@ -1107,7 +1920,7 @@ export function TicketHistoryPage({
   );
 }
 
-function TicketList({
+export function TicketList({
   tickets, loading, search, statusFilter, priorityFilter, onSearch, onStatus, onPriority, onOpen, onCreate,
 }: {
   tickets: Ticket[];
@@ -1151,7 +1964,7 @@ function TicketList({
       </details>
 
       <div className="ticket-toolbar">
-        <div className="search-box"><span>⌕</span><input aria-label="Cerca ticket" placeholder="Cerca numero, titolo, sede o modulo…" value={search} onChange={(event) => onSearch(event.target.value)} /></div>
+        <div className="search-box"><span>⌕</span><input aria-label="Cerca ticket" placeholder="Cerca numero, titolo, gruppo o assegnatario…" value={search} onChange={(event) => onSearch(event.target.value)} /></div>
         <select aria-label="Filtra per stato di monitoraggio L2" value={statusFilter} onChange={(event) => onStatus(event.target.value)}>
           <option value="">Tutti gli stati</option>
           {TICKET_STATUSES.map((status) => <option value={status} key={status}>{STATUS_LABELS[status]}</option>)}
@@ -1165,22 +1978,28 @@ function TicketList({
       <div className="table-card">
         <div className="table-scroll">
           <table>
-            <thead><tr><th>Ticket</th><th>Stato ServiceNow</th><th>Monitoraggio L2</th><th>Priorità</th><th>Modulo / sede</th><th>Assegnatario</th><th>Prossima verifica</th><th></th></tr></thead>
+            <thead><tr><th>Ticket</th><th>Stato ServiceNow</th><th>Condizione</th><th>ID SOGEI</th><th>Priorità</th><th>Gruppo assegnatario</th><th>Gruppo interno</th><th>Assegnatario</th><th>Prossima verifica</th><th></th></tr></thead>
             <tbody>
-              {tickets.map((ticket) => (
-                <tr key={ticket.id} onClick={() => onOpen(ticket.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") onOpen(ticket.id); }}>
-                  <td><b className="ticket-number">{ticket.number}</b><span className="ticket-title">{ticket.title}</span></td>
-                  <td><span className="servicenow-status">{ticket.servicenow_status}</span></td>
-                  <td><span className={statusClass(ticket.l2_monitoring_status)}>{STATUS_LABELS[ticket.l2_monitoring_status]}</span></td>
-                  <td><span className={priorityClass(ticket.priority)}>{ticket.priority}</span></td>
-                  <td><span className="cell-primary">{ticket.nova_module}</span><span className="cell-secondary">{ticket.site}</span></td>
-                  <td>{ticket.l2_assignee}</td>
-                  <td>{formatDate(ticket.next_check_at)}</td>
-                  <td className="row-arrow">→</td>
-                </tr>
-              ))}
-              {!loading && tickets.length === 0 && <tr><td colSpan={8} className="table-empty">Nessun ticket corrisponde ai filtri.</td></tr>}
-              {loading && <tr><td colSpan={8} className="table-empty">Caricamento ticket…</td></tr>}
+              {tickets.map((ticket) => {
+                const condition = getTicketCondition(ticket);
+                const sogeiReference = getSogeiTicketReference(ticket.contracts_ci, "");
+                return (
+                  <tr key={ticket.id} onClick={() => onOpen(ticket.id)} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") onOpen(ticket.id); }}>
+                    <td><b className="ticket-number">{ticket.number}</b><span className="ticket-title">{ticket.title}</span></td>
+                    <td><span className="servicenow-status">{ticket.servicenow_status}</span></td>
+                    <td><span className={`servicenow-status ticket-condition-badge${getTicketConditionStyle(condition)}`}>{condition}</span></td>
+                    <td>{sogeiReference?.id ?? "—"}</td>
+                    <td><span className={priorityClass(ticket.priority)}>{ticket.priority}</span></td>
+                    <td>{ticket.assignment_group || "—"}</td>
+                    <td>{ticket.internal_group || "—"}</td>
+                    <td>{ticket.l2_assignee}</td>
+                    <td>{formatDate(ticket.next_check_at)}</td>
+                    <td className="row-arrow">→</td>
+                  </tr>
+                );
+              })}
+              {!loading && tickets.length === 0 && <tr><td colSpan={10} className="table-empty">Nessun ticket corrisponde ai filtri.</td></tr>}
+              {loading && <tr><td colSpan={10} className="table-empty">Caricamento ticket…</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1212,30 +2031,113 @@ function SelectField({
 }
 
 export function TicketDetailView({
-  ticket, onBack, onTransition, onSaveNextAction, onVerification,
+  ticket, onBack, onSaveNextAction, onVerification, modal = false,
+  onCreateDevOpsItem, devOpsCreating = false, devOpsProjectUrl = "",
+  devOpsAuthStatus, onDevOpsLogin, onDevOpsLogout,
 }: {
   ticket: TicketDetail;
   onBack: () => void;
-  onTransition: (status: TicketStatus) => void;
   onSaveNextAction: (event: FormEvent<HTMLFormElement>) => void;
   onVerification: (event: FormEvent<HTMLFormElement>) => void;
+  modal?: boolean;
+  onCreateDevOpsItem?: () => Promise<void>;
+  devOpsCreating?: boolean;
+  devOpsProjectUrl?: string;
+  devOpsAuthStatus?: {
+    loading: boolean;
+    required: boolean;
+    configured: boolean;
+    authenticated: boolean;
+  };
+  onDevOpsLogin?: (username: string, password: string) => Promise<void>;
+  onDevOpsLogout?: () => Promise<void>;
 }) {
-  const transitions = ALLOWED_TRANSITIONS[ticket.l2_monitoring_status];
   const canVerify = ticket.l2_monitoring_status === "awaiting_l2_verification" || ticket.l2_monitoring_status === "retest_planned";
   const readOnly = ticket.l2_monitoring_status === "closed";
+  const [devOpsUsername, setDevOpsUsername] = useState("");
+  const [devOpsPassword, setDevOpsPassword] = useState("");
+  const [devOpsLoginError, setDevOpsLoginError] = useState("");
+  const authStatus = devOpsAuthStatus ?? {
+    loading: false,
+    required: false,
+    configured: true,
+    authenticated: true,
+  };
   const orderedVerifications = [...ticket.verifications].sort((a, b) =>
     Date.parse(a.verified_at) - Date.parse(b.verified_at) || a.id - b.id);
+  const devOpsWorkItemUrl = ticket.ado_id && devOpsProjectUrl
+    ? new URL(`_workitems/edit/${encodeURIComponent(ticket.ado_id)}`, `${devOpsProjectUrl.replace(/\/+$/, "")}/`).toString()
+    : "";
+  const loginAndCreateDevOpsItem = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!onDevOpsLogin || !onCreateDevOpsItem) return;
+    setDevOpsLoginError("");
+    try {
+      await onDevOpsLogin(devOpsUsername, devOpsPassword);
+      setDevOpsPassword("");
+      await onCreateDevOpsItem();
+    } catch (loginError) {
+      setDevOpsLoginError(getErrorMessage(loginError));
+    }
+  };
+  const logoutDevOpsOperator = async () => {
+    if (!onDevOpsLogout) return;
+    setDevOpsLoginError("");
+    try {
+      await onDevOpsLogout();
+    } catch (logoutError) {
+      setDevOpsLoginError(getErrorMessage(logoutError));
+    }
+  };
 
   return (
     <>
-      <button className="back-link" onClick={onBack}>{readOnly ? "← Torna allo storico ticket chiusi" : "← Torna ai ticket"}</button>
+      {!modal && <button className="back-link" onClick={onBack}>{readOnly ? "← Torna allo storico ticket chiusi" : "← Torna ai ticket"}</button>}
       <div className="detail-heading">
         <div>
           <div className="eyebrow">{ticket.number} <span className="detail-divider">·</span> APERTO IL {formatDate(ticket.opened_at)}</div>
-          <h1>{ticket.title}</h1>
-          <div className="detail-badges"><span className="servicenow-status">ServiceNow · {ticket.servicenow_status}</span><span className={statusClass(ticket.l2_monitoring_status)}>L2 · {STATUS_LABELS[ticket.l2_monitoring_status]}</span><span className={priorityClass(ticket.priority)}>{ticket.priority}</span><span className="severity-badge">Severity {ticket.severity}</span></div>
+          <h1 id="ticket-detail-title">{ticket.title}</h1>
+          <div className="detail-badges"><span className="servicenow-status">ServiceNow · {ticket.servicenow_status}</span><span className={priorityClass(ticket.priority)}>{ticket.priority}</span><span className="severity-badge">Severity {ticket.severity}</span></div>
         </div>
-        <button className="button button-secondary" onClick={onBack}>{readOnly ? "Storico ticket chiusi" : "Tutti i ticket"}</button>
+        <div className="detail-heading-actions">
+          {ticket.source === "servicenow" && (
+            ticket.ado_id
+              ? devOpsWorkItemUrl
+                ? <a className="button button-secondary" href={devOpsWorkItemUrl} target="_blank" rel="noreferrer">Apri Azure DevOps · {ticket.ado_id}</a>
+                : <span className="small-id">Azure DevOps · {ticket.ado_id}</span>
+              : !devOpsProjectUrl
+                ? <span className="small-id">Configura il progetto Azure DevOps nelle Impostazioni.</span>
+                : authStatus.loading
+                  ? <button className="button button-primary" type="button" disabled>Verifica accesso DevOps…</button>
+                  : authStatus.required && !authStatus.configured
+                    ? <span className="small-id">Configurare le credenziali operatore nel backend.</span>
+                    : authStatus.required && !authStatus.authenticated
+                      ? (
+                        <form className="devops-login-form" onSubmit={(event) => void loginAndCreateDevOpsItem(event)}>
+                          <label>Utente<input autoComplete="username" required value={devOpsUsername} onChange={(event) => setDevOpsUsername(event.target.value)} /></label>
+                          <label>Password<input type="password" autoComplete="current-password" required value={devOpsPassword} onChange={(event) => setDevOpsPassword(event.target.value)} /></label>
+                          <button className="button button-primary" type="submit" disabled={devOpsCreating || !onDevOpsLogin}>
+                            {devOpsCreating ? "Creazione work item…" : "Accedi e crea"}
+                          </button>
+                          {devOpsLoginError && <span className="devops-login-error" role="alert">{devOpsLoginError}</span>}
+                        </form>
+                      )
+                      : (
+                        <>
+                          {onCreateDevOpsItem && (
+                            <button className="button button-primary" type="button" onClick={() => void onCreateDevOpsItem()} disabled={devOpsCreating}>
+                              {devOpsCreating ? "Creazione work item…" : "Crea work item DevOps"}
+                            </button>
+                          )}
+                          {authStatus.required && authStatus.authenticated && onDevOpsLogout && (
+                            <button className="button button-secondary" type="button" onClick={() => void logoutDevOpsOperator()}>Esci</button>
+                          )}
+                          {devOpsLoginError && <span className="devops-login-error" role="alert">{devOpsLoginError}</span>}
+                        </>
+                      )
+          )}
+          {!modal && <button className="button button-secondary" onClick={onBack}>{readOnly ? "Storico ticket chiusi" : "Tutti i ticket"}</button>}
+        </div>
       </div>
 
       {readOnly && (
@@ -1253,10 +2155,14 @@ export function TicketDetailView({
             <div className="card-title"><div><span className="card-kicker">A · DATI SERVICENOW</span><h2>Informazioni ticket</h2></div><span className="small-id">SNOW · {ticket.number}</span></div>
             <p className="description">{ticket.description}</p>
             <div className="info-grid">
+              <Info label="Gruppo assegnatario (coda L1/L2)" value={ticket.assignment_group} />
+              <Info label="Gruppo interno (sottogruppo L3)" value={ticket.internal_group} />
+              <Info label="Distributore" value={ticket.distributor} />
+              <Info label="Contratti CI" value={ticket.contracts_ci} />
               <Info label="Sede" value={ticket.site} /><Info label="Modulo NOVA" value={ticket.nova_module} />
               <Info label="Funzione" value={ticket.function_name} /><Info label="Segnalante" value={ticket.reporter} />
-              <Info label="Categoria" value={`${ticket.category} / ${ticket.subcategory}`} /><Info label="Ambiente" value={ticket.environment} />
-              <Info label="Impatto / urgenza" value={`${ticket.impact} / ${ticket.urgency}`} />
+              <Info label="Categoria" value={[ticket.category, ticket.subcategory].filter(Boolean).join(" / ")} /><Info label="Ambiente" value={ticket.environment} />
+              <Info label="Impatto / urgenza" value={[ticket.impact, ticket.urgency].filter(Boolean).join(" / ")} />
               <Info label="Aperto il" value={formatDate(ticket.opened_at)} />
             </div>
           </section>
@@ -1273,15 +2179,6 @@ export function TicketDetailView({
               <Info label="Assegnatario L2" value={ticket.l2_assignee} />
               <Info label="Severity" value={ticket.severity} />
             </div>
-            {!readOnly && transitions.length > 0 && (
-              <div className="transition-list transition-list-inline" aria-label="Azioni workflow L2">
-                {transitions.map((status) => (
-                  <button key={status} className={status === "closed" ? "transition-button close-transition" : "transition-button"} onClick={() => onTransition(status)}>
-                    <span>{STATUS_LABELS[status]}</span><b>→</b>
-                  </button>
-                ))}
-              </div>
-            )}
             {!readOnly && <p className="workflow-note">La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK.</p>}
           </section>
 
@@ -1411,5 +2308,5 @@ export function TicketDetailView({
 }
 
 function Info({ label, value }: { label: string; value: string }) {
-  return <div className="info-item"><span>{label}</span><b>{value}</b></div>;
+  return <div className="info-item"><span>{label}</span><b>{value || "—"}</b></div>;
 }
