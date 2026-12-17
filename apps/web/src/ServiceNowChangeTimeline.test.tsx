@@ -37,5 +37,11 @@ test("shows import summaries and before/after values in the ticket timeline", ()
   assert.match(html, /Stato ServiceNow/);
   assert.match(html, /In Progress/);
   assert.match(html, /Resolved/);
-  assert.match(html, /Ticket aggiornati/);
+  assert.match(html, /Importazioni caricate sul totale/);
+  assert.match(html, /Nuove presenze rispetto all’importazione precedente/);
+  assert.match(html, /Ticket con variazioni, sommati per importazione/);
+  assert.match(html, /Lo stesso ticket può essere contato in più importazioni/);
+  assert.match(html, /1 ticket acquisiti/);
+  assert.match(html, /0 assenti nell’importazione precedente/);
+  assert.match(html, /1 con variazioni rispetto alla precedente/);
 });

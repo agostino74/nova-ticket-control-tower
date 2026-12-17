@@ -37,12 +37,13 @@ test("shows real ServiceNow fields in a separate read-only snapshot view", () =>
     onImportFile: () => {},
     onLoadMoreHistory: () => {},
   }));
-  assert.match(html, /Coda ServiceNow/);
+  assert.match(html, /Importazioni ServiceNow/);
+  assert.match(html, /<details class="workboard-panel import-snapshot"><summary[^>]*>.*Dati acquisiti/);
   assert.match(html, /<th>Distributore<\/th>/);
   assert.match(html, /<th>Urgenza<\/th>/);
   assert.match(html, /<td>1 - High<\/td>/);
   assert.match(html, /<td>SOGEI<\/td>/);
-  assert.match(html, /Il gruppo assegnatario identifica la coda L1\/L2/);
+  assert.match(html, /L’import XLSX aggiorna la coda operativa/);
   assert.match(html, /Nessun dato viene scritto su ServiceNow/);
   assert.match(html, /RITM0012345/);
   assert.match(html, /In Progress/);

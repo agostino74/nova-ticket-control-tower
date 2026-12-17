@@ -1,10 +1,10 @@
 import type { Express, Request, Response } from "express";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { ALLOWED_TRANSITIONS, TICKET_STATUSES, type TicketStatus } from "@nova/shared";
+import { ALLOWED_TRANSITIONS, NEXT_ACTION_CATEGORIES, NEXT_ACTION_CATEGORY_LABELS, TICKET_STATUSES, type NextActionCategory, type Ticket, type TicketStatus } from "@nova/shared";
 import { z } from "zod";
-import { getTicket } from "./repository";
-import { getSlaDueAt } from "../config/sla";
+import { getTicket, listTicketEvents, removeTicketEventsFromTimeline } from "./repository";
+import { getOperationalServiceNowState } from "./servicenowSnapshot";
 
 const ticketInput = z.object({
   number: z.string().trim().min(1),
@@ -43,6 +43,7 @@ const editableTicket = z.object({
   release: z.string().trim().nullable().optional(),
   next_action: z.string().trim().nullable().optional(),
   next_action_owner: z.string().trim().nullable().optional(),
+  next_action_category: z.enum(NEXT_ACTION_CATEGORIES).nullable().optional(),
   next_check_at: z.string().datetime().nullable().optional(),
 });
 
@@ -82,19 +83,18 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
         INSERT INTO tickets (
           sys_id, number, title, description, site, nova_module, function_name, reporter,
           opened_at, category, subcategory, environment, impact, urgency, priority, severity,
-          l2_assignee, sla_due_at, servicenow_status, l2_monitoring_status,
+          l2_assignee, sla_due_at, servicenow_status, servicenow_status_since, l2_monitoring_status,
           status_since, last_activity_at, created_at, updated_at, source
         ) VALUES (
           @sys_id, @number, @title, @description, @site, @nova_module, @function_name, @reporter,
           @opened_at, @category, @subcategory, @environment, @impact, @urgency, @priority, @severity,
-          @l2_assignee, @sla_due_at, @servicenow_status, 'new', @now, @now, @now, @now, 'manual'
+          @l2_assignee, '', @servicenow_status, @now, 'new', @now, @now, @now, @now, 'manual'
         )
       `).run({
         ...input,
         sys_id: `LOCAL-${randomUUID()}`,
         servicenow_status: input.servicenow_status ?? "Not imported",
         opened_at: openedAt,
-        sla_due_at: getSlaDueAt(openedAt, input.priority),
         now,
       });
       db.prepare(`
@@ -114,12 +114,50 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
     return res.json(ticket);
   });
 
+  app.patch("/api/tickets/:id/highlight", (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+    const input = z.object({ highlighted: z.boolean() }).parse(req.body);
+    const highlighted = input.highlighted ? 1 : 0;
+    const result = db.prepare("UPDATE tickets SET highlighted = ? WHERE id = ? AND source != 'superseded'")
+      .run(highlighted, id);
+    if (!result.changes) return res.status(404).json({ error: "Ticket non trovato." });
+    return res.json({ highlighted });
+  });
+
+  app.post("/api/tickets/:id/claim", (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+    const operator = res.locals.operatorName as string;
+    const result = db.transaction(() => {
+      const ticket = db.prepare(`
+        SELECT app_assigned_to, l2_monitoring_status, servicenow_status
+        FROM tickets WHERE id = ? AND source != 'superseded'
+      `).get(id) as Pick<Ticket, "app_assigned_to" | "l2_monitoring_status" | "servicenow_status"> | undefined;
+      if (!ticket) return { status: 404, error: "Ticket non trovato." } as const;
+      if (ticket.app_assigned_to === operator) return { status: 200 } as const;
+      if (ticket.l2_monitoring_status === "closed" || getOperationalServiceNowState(ticket.servicenow_status).monitoringStatus === "closed") {
+        return { status: 409, error: "Il ticket è chiuso." } as const;
+      }
+      if (ticket.app_assigned_to) return { status: 409, error: "Il ticket è già stato preso in carico." } as const;
+      const now = new Date().toISOString();
+      db.prepare("UPDATE tickets SET app_assigned_to = ?, updated_at = ?, last_activity_at = ? WHERE id = ?")
+        .run(operator, now, now, id);
+      db.prepare(`
+        INSERT INTO ticket_events (ticket_id, event_type, description, actor, created_at)
+        VALUES (?, 'claimed', 'Ticket preso in carico dall’applicativo', ?, ?)
+      `).run(id, operator, now);
+      return { status: 200 } as const;
+    }).immediate();
+    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+    return res.json(getTicket(db, id));
+  });
+
   app.patch("/api/tickets/:id", (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
     const currentTicket = db.prepare("SELECT * FROM tickets WHERE id = ? AND source != 'superseded'").get(id) as
-      | (Record<string, unknown> & { opened_at: string; priority: string })
-      | undefined;
+      Record<string, unknown> | undefined;
     if (!currentTicket) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
@@ -127,13 +165,16 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
       return res.status(409).json({ error: "Il ticket è chiuso e non può essere modificato." });
     }
     const input = editableTicket.parse(req.body);
+    if (input.next_action === null || input.next_action === "") input.next_action_category = null;
     const entries = Object.entries(input).filter(([, value]) => value !== undefined);
     if (!entries.length) return res.status(400).json({ error: "Nessun campo da aggiornare." });
     const changedEntries = entries.filter(([key, value]) => currentTicket[key] !== value);
     if (!changedEntries.length) return res.json(getTicket(db, id));
     const now = new Date().toISOString();
     const values: Record<string, string | null> = Object.fromEntries(changedEntries) as Record<string, string | null>;
-    if (values.priority) values.sla_due_at = getSlaDueAt(currentTicket.opened_at, values.priority);
+    if (values.servicenow_status && values.servicenow_status.toLowerCase() !== String(currentTicket.servicenow_status).trim().toLowerCase()) {
+      values.servicenow_status_since = now;
+    }
     const assignments = Object.keys(values).map((key) => `${key} = @${key}`).join(", ");
     db.transaction(() => {
       db.prepare(`UPDATE tickets SET ${assignments}, updated_at = @updated_at, last_activity_at = @last_activity_at WHERE id = @id`)
@@ -145,14 +186,27 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
       const actionLabels: Record<string, string> = {
         next_action: "Prossima azione",
         next_action_owner: "Responsabile prossima azione",
+        next_action_category: "Categoria prossima azione",
         next_check_at: "Data prossimo controllo",
       };
+      const insertActionValues = db.prepare(`
+        INSERT INTO ticket_event_action_values (event_id, old_value, new_value, related_action_id) VALUES (?, ?, ?, ?)
+      `);
+      let actionEventId: number | bigint | null = null;
       for (const [field, value] of changedEntries) {
         const label = actionLabels[field];
         if (!label) continue;
         const oldValue = currentTicket[field];
-        const displayValue = (item: unknown) => item === null || item === "" ? "non impostato" : String(item);
-        eventInsert.run(id, field, `${label}: "${displayValue(oldValue)}" → "${displayValue(value)}"`, now);
+        const displayValue = (item: unknown) => {
+          if (item === null || item === "") return "non impostato";
+          return field === "next_action_category" ? NEXT_ACTION_CATEGORY_LABELS[item as NextActionCategory] : String(item);
+        };
+        const inserted = eventInsert.run(id, field, `${label}: "${displayValue(oldValue)}" → "${displayValue(value)}"`, now);
+        if (field === "next_action") actionEventId = inserted.lastInsertRowid;
+        if (field === "next_action" || field === "next_action_owner" || field === "next_action_category") {
+          insertActionValues.run(inserted.lastInsertRowid, oldValue || null, value || null,
+            field === "next_action_category" ? actionEventId : null);
+        }
       }
       const otherChanges = changedEntries
         .filter(([field]) => !(field in actionLabels))
@@ -244,7 +298,16 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
     if (!db.prepare("SELECT id FROM tickets WHERE id = ? AND source != 'superseded'").get(id)) {
       return res.status(404).json({ error: "Ticket non trovato." });
     }
-    const events = db.prepare("SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY created_at ASC, id ASC").all(id);
-    return res.json(events);
+    return res.json(listTicketEvents(db, id));
+  });
+
+  app.post("/api/tickets/:id/events/remove", (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+    const eventIds = z.object({ eventIds: z.array(z.number().int().positive()).min(1) }).strict().parse(req.body).eventIds;
+    if (!removeTicketEventsFromTimeline(db, id, eventIds)) {
+      return res.status(404).json({ error: "Aggiornamento dell’applicativo non trovato." });
+    }
+    return res.json(getTicket(db, id));
   });
 }

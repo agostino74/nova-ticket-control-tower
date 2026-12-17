@@ -4,6 +4,8 @@ Control Tower locale per aiutare il team di Gestione Applicativa L2 a gestire la
 
 ## Architettura e repository
 
+Per l'uso quotidiano e il percorso di presentazione, consulta il [manuale utente](docs/MANUALE_UTENTE.md).
+
 Il frontend React/TypeScript comunica tramite REST con un backend Node.js/Express; il backend persiste i dati in SQLite. `packages/shared` contiene i tipi e le definizioni condivise.
 
 ```text
@@ -70,11 +72,11 @@ Il seed in `apps/api/src/db/seed.ts` contiene esempi sintetici per SLA superato/
 
 ## Snapshot ServiceNow in sola lettura
 
-La pagina **Coda ServiceNow** importa l'esportazione XLSX `sc_req_item` e aggiorna sia lo snapshot sia la Control Tower operativa. Viene letto il primo foglio. Sono richieste le colonne `Numero`, `Priorità`, `Urgenza`, `Stato`, `Breve descrizione` e `Aperto`; le altre colonne usate (`Requester`, `Gruppo assegnatario`, `Gruppo Interno`, `Assegnato a`, `Descrizione`, `Contratti CI`) sono facoltative e le colonne aggiuntive vengono ignorate. Urgenza viene mantenuta distinta da Impatto e Priorità ed è il valore usato per calcolare la Severity su Azure DevOps. Il gruppo assegnatario identifica la coda L1/L2, mentre il gruppo interno è il sottogruppo L3. I nuovi ticket entrano in stato L2 "Da prendere in carico"; lo stato ServiceNow resta separato. L'importazione valida il file prima di sostituire i ticket demo visibili; in caso di errore o duplicati, i dati precedenti restano disponibili. Il limite è 15 MB e 5.000 ticket.
+La pagina **Importazioni ServiceNow** importa l'esportazione XLSX `sc_req_item` e aggiorna sia lo snapshot sia la Control Tower operativa. Viene letto il primo foglio. Sono richieste le colonne `Numero`, `Priorità`, `Urgenza`, `Stato`, `Breve descrizione` e `Aperto`; le altre colonne usate (`Requester`, `Gruppo assegnatario`, `Gruppo Interno`, `Assegnato a`, `Descrizione`, `Contratti CI`) sono facoltative e le colonne aggiuntive vengono ignorate. Urgenza viene mantenuta distinta da Impatto e Priorità ed è il valore usato per calcolare la Severity su Azure DevOps. Il gruppo assegnatario identifica la coda L1/L2, mentre il gruppo interno è il sottogruppo L3. I nuovi ticket entrano in stato L2 "Da prendere in carico"; lo stato ServiceNow resta separato. L'importazione valida il file prima di sostituire i ticket demo visibili; in caso di errore o duplicati, i dati precedenti restano disponibili. Il limite è 15 MB e 5.000 ticket.
 
 L'import XLSX aggiorna i ticket importati per numero ServiceNow, senza cancellare la timeline locale. I ticket non più presenti nell'ultimo XLSX vengono archiviati dalla vista operativa; i dati demo sono nascosti e conservati nel DB per preservare le relazioni storiche. Le soglie SLA sono DEMO e non vengono applicate ai ticket importati, perché l'esportazione non include gli SLA.
 
-In **Coda ServiceNow**, **Aggiorna da file XLSX** cerca nella cartella `Downloads` dell'utente che esegue l'API i file `sc_req_item.xlsx` e `sc_req_item (N).xlsx`, seleziona il più recente in base alla data di modifica e lo importa solo se è più recente dell'ultimo file importato. Nome e data dell'ultimo XLSX importato vengono salvati nel database, così il confronto resta valido dopo il riavvio. Se la cartella è diversa da quella predefinita (ad esempio per un reindirizzamento OneDrive), impostare `SERVICENOW_DOWNLOADS_DIR` sul backend e riavviare l'API. Il pulsante **Importa altro file XLSX…** mantiene l'importazione manuale.
+In **Importazioni ServiceNow**, **Aggiorna da file XLSX** cerca nella cartella `Downloads` dell'utente che esegue l'API i file `sc_req_item.xlsx` e `sc_req_item (N).xlsx`, seleziona il più recente in base alla data di modifica e lo importa solo se è più recente dell'ultimo file importato. Nome e data dell'ultimo XLSX importato vengono salvati nel database, così il confronto resta valido dopo il riavvio. Se la cartella è diversa da quella predefinita (ad esempio per un reindirizzamento OneDrive), impostare `SERVICENOW_DOWNLOADS_DIR` sul backend e riavviare l'API. Il pulsante **Importa altro file XLSX…** mantiene l'importazione manuale.
 
 È disponibile anche l'import manuale tramite Table API `sc_req_item`, con filtro `assignment_group=0f781789c3bc971020843b577a013135^u_tgroupISEMPTY`. Questa modalità richiede la configurazione backend seguente:
 
@@ -90,7 +92,7 @@ Lo snapshot mostra i valori ServiceNow senza dedurre stati NOVA o applicare gli 
 
 ## Creazione work item Azure DevOps
 
-I ticket ServiceNow importati possono essere inviati ad Azure DevOps dal dettaglio ticket. La pagina **Impostazioni** consente di configurare l'URL del progetto, il tipo work item, i riferimenti dei campi DevOps, i tag e la mappatura Urgenza → Severity. I valori iniziali sono:
+Dal dettaglio di un ticket operativo importato da ServiceNow, **Crea BUG su TCS e SOGEI** crea e collega i due work item. In **Impostazioni** configura per ciascun ambiente l'URL del progetto, il tipo di work item, i riferimenti dei campi DevOps, i tag e la mappatura Urgenza → Severity. I valori iniziali sono:
 
 - Breve descrizione → `System.Title`
 - Descrizione → `Microsoft.VSTS.TCM.ReproSteps`
@@ -117,7 +119,8 @@ Configurare queste variabili nell'ambiente del processo API e riavviarlo:
 
 - `CONTROL_TOWER_USERNAME` e `CONTROL_TOWER_PASSWORD`: credenziali dell'account operatore locale per accedere all'intera applicazione; la sessione dura 8 ore
 - `CONTROL_TOWER_OPERATOR_NAME`: nome e cognome mostrati nell'header dopo il login; se omesso viene mostrato lo username
-- `AZURE_DEVOPS_PAT`: PAT con i permessi minimi necessari per creare work item nel progetto; richiesto solo per l'invio ad Azure DevOps
+- `AZURE_DEVOPS_PAT`: PAT del progetto TCS, con i permessi per leggere, creare e aggiornare i work item.
+- `AZURE_DEVOPS_SOGEI_PAT`: PAT del progetto SOGEI, con i permessi per leggere e creare i work item.
 
 La pagina **Impostazioni** salva i parametri del work item (URL del progetto, tipo, mappatura dei campi, tag e severity). Questi valori vengono usati quando si crea l'item, ma non configurano né verificano il PAT: l'autenticazione DevOps usa `AZURE_DEVOPS_PAT` fornito al backend. Il PAT non va inserito nelle Impostazioni, nel repository o nel browser.
 
@@ -130,11 +133,11 @@ if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_PAT)) { "PAT mancante" } else
 npm run dev
 ```
 
-Se l'app è già in esecuzione, fermarla con `Ctrl+C` e riavviarla dopo aver impostato la variabile. Il login protegge tutte le API applicative; `/api/health` e gli endpoint di autenticazione restano pubblici. Dopo l'accesso e la configurazione del PAT, la creazione DevOps è disponibile sui ticket provenienti da ServiceNow. Prima dell'invio, configurare in Impostazioni un URL progetto HTTPS come `https://dev.azure.com/organizzazione/progetto`.
+Imposta il PAT SOGEI nello stesso modo, usando `AZURE_DEVOPS_SOGEI_PAT`. Se l'app è già in esecuzione, fermala con `Ctrl+C` e riavviala da un terminale che abbia ricevuto entrambe le variabili. Prima dell'invio, configura in Impostazioni un URL HTTPS per ciascun progetto, ad esempio `https://dev.azure.com/organizzazione/progetto`.
 
 **Modello richiesto per la distribuzione multi-operatore:** ogni operatore dovrà accedere con la propria identità aziendale e associare il proprio PAT Azure DevOps. Questa funzionalità, incluso l'SSO, verrà implementata prima della messa online tramite VPN, dopo aver definito l'indirizzo pubblico dell'applicativo.
 
-L'ID viene salvato nel campo locale **ID Azure DevOps** e il collegamento è registrato per ticket e target. I doppi invii sono bloccati; se la connessione cade dopo l'invio e l'esito è incerto, verificare Azure DevOps prima di riprovare. Attualmente è configurato un target; la tabella dei collegamenti distingue i target per consentire l'estensione futura a più organizzazioni.
+Il backend salva il BUG TCS, crea il BUG SOGEI con il tag `TCS_<ID>` e aggiunge al BUG TCS il tag `SOGEI_<ID>`. Il popup di esito mostra i link disponibili e gli eventuali errori fino alla chiusura esplicita. A collegamento completato, la card mostra l'ID SOGEI e il relativo link. Un nuovo tentativo riprende dai riferimenti già salvati. In caso di esito incerto, il sistema cerca il work item tramite il tag di correlazione e, se non può confermarlo, richiede una verifica su Azure DevOps.
 
 ## Workflow L2
 

@@ -31,6 +31,7 @@ export function makeMonitoredTicket(
     severity: "S2",
     l2_assignee: "Agostino Di Meglio",
     servicenow_assigned_to: "",
+    app_assigned_to: "",
     l3_group: null,
     escalated_at: null,
     ado_id: null,

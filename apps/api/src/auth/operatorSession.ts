@@ -112,7 +112,9 @@ export function requireApplicationSession(env: NodeJS.ProcessEnv = process.env):
     if (!getCredentials(env)) {
       return res.status(503).json({ error: "Configurare username e password operatore nel backend prima di accedere all'applicazione." });
     }
-    if (!getActiveSession(req)) return res.status(401).json({ error: "Accedere come operatore per utilizzare l'applicazione." });
+    const session = getActiveSession(req);
+    if (!session) return res.status(401).json({ error: "Accedere come operatore per utilizzare l'applicazione." });
+    res.locals.operatorName = session.operatorName;
     return next();
   };
 }

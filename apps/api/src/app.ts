@@ -15,7 +15,6 @@ import {
   resetOperationalConfiguration,
   saveOperationalConfiguration,
 } from "./config/operational";
-import { MONITORING_CONFIG } from "./config/sla";
 
 export function createApp(db: Database.Database, env: NodeJS.ProcessEnv = process.env) {
   const app = express();
@@ -27,24 +26,12 @@ export function createApp(db: Database.Database, env: NodeJS.ProcessEnv = proces
   app.get("/api/configuration/operational", (_req, res) => res.json({
     configuration: getOperationalConfiguration(db),
     history: getOperationalConfigurationHistory(db),
-    slaDemo: {
-      mode: MONITORING_CONFIG.mode,
-      timezone: MONITORING_CONFIG.timezone,
-      riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
-      targetHours: MONITORING_CONFIG.slaTargetHours,
-    },
   }));
   app.put("/api/configuration/operational", (req, res) => {
     const configuration = saveOperationalConfiguration(db, req.body);
     return res.json({
       configuration,
       history: getOperationalConfigurationHistory(db),
-      slaDemo: {
-        mode: MONITORING_CONFIG.mode,
-        timezone: MONITORING_CONFIG.timezone,
-        riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
-        targetHours: MONITORING_CONFIG.slaTargetHours,
-      },
     });
   });
   app.post("/api/configuration/operational/reset", (_req, res) => {
@@ -52,12 +39,6 @@ export function createApp(db: Database.Database, env: NodeJS.ProcessEnv = proces
     return res.json({
       configuration,
       history: getOperationalConfigurationHistory(db),
-      slaDemo: {
-        mode: MONITORING_CONFIG.mode,
-        timezone: MONITORING_CONFIG.timezone,
-        riskThresholdPercent: MONITORING_CONFIG.slaRiskThresholdPercent,
-        targetHours: MONITORING_CONFIG.slaTargetHours,
-      },
     });
   });
   app.get("/api/tickets/attention", (req, res) => {

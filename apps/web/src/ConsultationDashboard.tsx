@@ -6,7 +6,7 @@ import {
   type ConsultationCount,
 } from "./consultationDashboardData";
 
-const priorityColors = ["#c52f28", "#f0ac16", "#16804a", "#2872a3", "#7764ad"];
+const priorityColors = ["#b42334", "#bc6909", "#18764a", "#5145c4", "#7764ad"];
 
 function getPriorityGradient(items: ConsultationCount[]): string {
   const total = items.reduce((sum, item) => sum + item.count, 0);
@@ -59,11 +59,14 @@ export function ConsultationDashboard({
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [openedFrom, setOpenedFrom] = useState("");
   const [openedTo, setOpenedTo] = useState("");
-  const assignmentGroups = useMemo(
-    () => [...new Set(tickets.map((ticket) => ticket.assignment_group.trim()))]
-      .sort((a, b) => a.localeCompare(b, "it")),
-    [tickets],
-  );
+  const assignmentGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ticket of tickets) {
+      const group = ticket.assignment_group.trim();
+      counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return [...counts].sort(([a], [b]) => a.localeCompare(b, "it"));
+  }, [tickets]);
   const filters = useMemo(
     () => ({ assignmentGroups: selectedGroups, openedFrom, openedTo }),
     [openedFrom, openedTo, selectedGroups],
@@ -85,37 +88,52 @@ export function ConsultationDashboard({
   };
 
   return (
-    <section className="consultation-dashboard" aria-labelledby="consultation-title">
-      <header className="page-heading">
-        <div>
-          <div className="eyebrow">CONSULTAZIONE · DATI SERVICENOW</div>
-          <h1 id="consultation-title">Dashboard di consultazione</h1>
-          <p>Andamento, stati e distribuzione delle segnalazioni importate.</p>
+    <section className="workboard consultation-dashboard" aria-labelledby="consultation-title">
+      <header className="consultation-heading">
+        <h1 id="consultation-title">Dashboard di consultazione</h1>
+        <div className="consultation-header-actions">
+          <span>
+            {lastUpdatedAt ? `Dati aggiornati: ${new Intl.DateTimeFormat("it-IT", { dateStyle: "short", timeStyle: "short" }).format(new Date(lastUpdatedAt))}`
+              : "Dati non ancora aggiornati"}
+          </span>
+          <button type="button" className="workboard-filters-toggle" onClick={onRefresh} disabled={loading} aria-busy={loading}>
+            {loading ? "Aggiornamento…" : "Aggiorna dati"}
+          </button>
         </div>
-        <button className="button button-primary" onClick={onRefresh} disabled={loading} aria-busy={loading}>
-          {loading ? "Aggiornamento…" : "Aggiorna dati"}
-        </button>
       </header>
 
-      <section className="consultation-filters" aria-label="Filtri della dashboard di consultazione">
-        <div className="consultation-filter-heading">
-          <div><strong>Gruppo assegnatario</strong><span>Seleziona uno o più gruppi; nessuna selezione include tutti.</span></div>
-          <button type="button" className="button button-secondary" onClick={resetFilters}>Azzera filtri</button>
+      <div className="workboard-metrics consultation-kpis" aria-label="Riepilogo segnalazioni">
+        <article className="workboard-metric consultation-kpi" data-color="blue">
+          <strong>{data.total}</strong>
+          <span>Totale Segnalazioni</span>
+        </article>
+        <article className="workboard-metric consultation-kpi" data-color="green">
+          <strong>{data.completed}</strong>
+          <span>Segnalazioni completate</span>
+        </article>
+      </div>
+
+      <section className="workboard-panel consultation-filters" aria-labelledby="consultation-filters-title">
+        <div className="workboard-panel-heading">
+          <h2 id="consultation-filters-title">Filtri</h2>
+          <button type="button" className="workboard-filters-toggle" onClick={resetFilters}>Azzera filtri</button>
         </div>
-        <div className="consultation-group-filters" role="group" aria-label="Gruppi assegnatari">
-          {assignmentGroups.map((group) => {
+        <div className="workboard-filter-row consultation-group-filters" role="group" aria-label="Gruppi assegnatari">
+          <span>Gruppo assegnatario</span>
+          <button type="button" className="dashboard-value-badge" aria-pressed={!selectedGroups.length}
+            onClick={() => setSelectedGroups([])}>Tutti</button>
+          {assignmentGroups.map(([group, count]) => {
             const selected = selectedGroups.includes(group);
-            const count = tickets.filter((ticket) => ticket.assignment_group.trim() === group).length;
             return (
               <button
                 type="button"
                 key={group || "unassigned"}
-                className={`consultation-group-filter${selected ? " selected" : ""}`}
+                className="dashboard-value-badge"
                 aria-pressed={selected}
                 onClick={() => setSelectedGroups((current) =>
                   selected ? current.filter((value) => value !== group) : [...current, group])}
               >
-                {group || "Non assegnato"}<span>{count}</span>
+                {group || "Non assegnato"} · {count}
               </button>
             );
           })}
@@ -132,24 +150,9 @@ export function ConsultationDashboard({
 
       {error && <div className="queue-state queue-state-error" role="alert">{error}</div>}
       {loading && <p className="consultation-loading" role="status">Aggiornamento della dashboard…</p>}
-      <div className="consultation-updated">
-        {lastUpdatedAt ? `Dati aggiornati: ${new Intl.DateTimeFormat("it-IT", { dateStyle: "short", timeStyle: "short" }).format(new Date(lastUpdatedAt))}` : "Dati non ancora aggiornati"}
-        <span>{data.total} segnalazioni nei filtri selezionati</span>
-      </div>
-
-      <div className="consultation-kpis">
-        <article className="consultation-kpi">
-          <span>Totale Segnalazioni</span>
-          <strong>{data.total}</strong>
-        </article>
-        <article className="consultation-kpi consultation-kpi-completed">
-          <span>Segnalazioni completate</span>
-          <strong>{data.completed}</strong>
-        </article>
-      </div>
 
       <section className="consultation-chart-grid" aria-label="Grafici delle segnalazioni">
-        <article className="consultation-chart consultation-chart-wide">
+        <article className="workboard-panel consultation-chart consultation-chart-wide">
           <header><h2>Trend segnalazioni</h2><span>Per data di apertura</span></header>
           {data.dailyTrend.length === 0 ? <ChartEmpty label="Nessuna data disponibile per il trend." /> : (
             <div className="consultation-trend-scroll">
@@ -168,7 +171,7 @@ export function ConsultationDashboard({
           )}
         </article>
 
-        <article className="consultation-chart">
+        <article className="workboard-panel consultation-chart">
           <header><h2>Segnalazioni per priorità</h2><span>Distribuzione del totale</span></header>
           {data.total === 0 ? <ChartEmpty label="Nessun dato per i filtri selezionati." /> : (
             <div className="consultation-priority-layout">
@@ -187,7 +190,7 @@ export function ConsultationDashboard({
           )}
         </article>
 
-        <article className="consultation-chart">
+        <article className="workboard-panel consultation-chart">
           <header><h2>Segnalazioni per stato</h2><span>Stati ServiceNow</span></header>
           {data.statuses.length === 0 ? <ChartEmpty label="Nessun dato per i filtri selezionati." /> : (
             <div className="consultation-status-bars">
@@ -202,7 +205,7 @@ export function ConsultationDashboard({
           )}
         </article>
 
-        <article className="consultation-chart consultation-chart-wide">
+        <article className="workboard-panel consultation-chart consultation-chart-wide">
           <header><h2>Segnalazioni per fascia oraria</h2><span>Ora di apertura</span></header>
           <div className="consultation-hour-scroll">
             <div className="consultation-hour-bars">
@@ -217,7 +220,7 @@ export function ConsultationDashboard({
           </div>
         </article>
 
-        <article className="consultation-chart consultation-chart-wide">
+        <article className="workboard-panel consultation-chart consultation-chart-wide">
           <header><h2>Segnalazioni per gruppo di lavorazione</h2><span>Gruppo assegnatario</span></header>
           <HorizontalBarChart items={data.assignmentGroups} />
         </article>

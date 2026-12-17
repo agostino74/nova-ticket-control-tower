@@ -4,6 +4,9 @@ export interface ServiceNowTicketSnapshot {
   title: string;
   description: string;
   opened_at: string;
+  servicenow_updated_at?: string;
+  servicenow_journal?: string;
+  tag?: string;
   priority: string;
   urgency: string;
   state: string;

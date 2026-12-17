@@ -15,11 +15,12 @@ interface TicketChangeGroup {
   changes: ServiceNowSnapshotChange[];
 }
 
-const fieldLabels: Record<string, string> = {
+export const serviceNowFieldLabels: Record<string, string> = {
   number: "Numero",
   title: "Descrizione breve",
   description: "Descrizione",
   opened_at: "Data apertura",
+  servicenow_updated_at: "Ultimo aggiornamento ServiceNow",
   priority: "Priorità",
   state: "Stato ServiceNow",
   requester: "Requester",
@@ -28,6 +29,7 @@ const fieldLabels: Record<string, string> = {
   distributor: "Distributore",
   assigned_to: "Assegnatario",
   contracts_ci: "Contratti CI",
+  tag: "TAG",
 };
 
 function formatDate(value: string): string {
@@ -80,7 +82,7 @@ function filterBatch(
     const searchable = [
       change.number,
       change.sys_id,
-      change.field_name ? fieldLabels[change.field_name] ?? change.field_name : "",
+      change.field_name ? serviceNowFieldLabels[change.field_name] ?? change.field_name : "",
       change.old_value ?? "",
       change.new_value ?? "",
     ].join(" ").toLocaleLowerCase("it");
@@ -115,20 +117,20 @@ export function ServiceNowChangeTimeline({
   const changedTickets = loadedImports.reduce((total, batch) => total + batch.changed_count, 0);
 
   return (
-    <section className="import-history-section">
+    <section className="workboard-panel import-history-section">
       <div className="section-heading">
         <div>
           <h2>Timeline modifiche</h2>
           <span className="section-subtitle">
-            Confronto tra importazioni riuscite; le assenze dal file non vengono interpretate come cancellazioni.
+            I totali sommano i risultati delle importazioni caricate. Lo stesso ticket può essere contato in più importazioni.
           </span>
         </div>
       </div>
 
       <div className="import-history-summary">
-        <article><span>Importazioni caricate</span><strong>{loadedImports.length} / {history?.total ?? "—"}</strong></article>
-        <article><span>Nuovi rilevati</span><strong>{newTickets}</strong></article>
-        <article><span>Ticket aggiornati</span><strong>{changedTickets}</strong></article>
+        <article><span>Importazioni caricate sul totale</span><strong>{loadedImports.length} / {history?.total ?? "—"}</strong></article>
+        <article><span>Nuove presenze rispetto all’importazione precedente</span><strong>{newTickets}</strong></article>
+        <article><span>Ticket con variazioni, sommati per importazione</span><strong>{changedTickets}</strong></article>
       </div>
 
       <div className="import-history-filters">
@@ -140,8 +142,8 @@ export function ServiceNowChangeTimeline({
           Tipo variazione
           <select value={type} onChange={(event) => setType(event.currentTarget.value)}>
             <option value="">Tutte</option>
-            <option value="created">Ticket nuovi</option>
-            <option value="updated">Ticket aggiornati</option>
+            <option value="created">Nuove presenze</option>
+            <option value="updated">Ticket con variazioni</option>
           </select>
         </label>
         <label>
@@ -157,7 +159,7 @@ export function ServiceNowChangeTimeline({
       {error && <div className="message error-message" role="alert">{error}</div>}
       {loading && !history && <div className="queue-state">Caricamento della timeline…</div>}
       {!loading && history?.total === 0 && (
-        <div className="queue-state">La cronologia iniziera con la prossima importazione riuscita.</div>
+        <div className="queue-state">La cronologia inizierà con la prossima importazione riuscita.</div>
       )}
       {history && history.total > 0 && batches.length === 0 && (
         <div className="queue-state">Nessuna variazione corrisponde ai filtri selezionati.</div>
@@ -173,8 +175,8 @@ export function ServiceNowChangeTimeline({
               </div>
               <div className="import-history-badges">
                 <span>{batch.record_count} ticket acquisiti</span>
-                <span className="change-badge change-badge-created">{batch.created_count} nuovi rilevati</span>
-                <span className="change-badge change-badge-updated">{batch.changed_count} aggiornati</span>
+                <span className="change-badge change-badge-created">{batch.created_count} assenti nell’importazione precedente</span>
+                <span className="change-badge change-badge-updated">{batch.changed_count} con variazioni rispetto alla precedente</span>
               </div>
             </header>
             {changes.length === 0 ? (
@@ -186,16 +188,16 @@ export function ServiceNowChangeTimeline({
                     <summary>
                       <strong>{group.number}</strong>
                       <span className={`change-badge change-badge-${group.changeType}`}>
-                        {group.changeType === "created" ? "Nuovo nello snapshot" : `${group.changes.length} campi modificati`}
+                        {group.changeType === "created" ? "Nuova presenza" : `${group.changes.length} campi modificati`}
                       </span>
                     </summary>
                     {group.changeType === "created" ? (
-                      <p className="import-history-created">Ticket rilevato per la prima volta nello snapshot.</p>
+                      <p className="import-history-created">Ticket presente in questa importazione e assente nella precedente.</p>
                     ) : (
                       <ul>
                         {group.changes.map((change) => (
                           <li key={change.id}>
-                            <strong>{fieldLabels[change.field_name ?? ""] ?? change.field_name}</strong>
+                            <strong>{serviceNowFieldLabels[change.field_name ?? ""] ?? change.field_name}</strong>
                             <span className="change-value">{displayValue(change.old_value)}</span>
                             <span className="change-arrow" aria-hidden="true">→</span>
                             <span className="change-value change-value-current">{displayValue(change.new_value)}</span>

@@ -4,6 +4,8 @@ import { getOperationalConfiguration } from "../config/operational";
 import { getTicket } from "../tickets/repository";
 import { requireOperatorSession } from "../auth/operatorSession";
 import { AzureDevOpsError, createAzureDevOpsWorkItem } from "./azureDevOps";
+import { registerAzureDevOpsPairRoute } from "./pairRoutes";
+import { registerDevOpsStateRoute } from "./stateRoutes";
 
 const targetKey = "primary";
 
@@ -24,6 +26,9 @@ export function registerAzureDevOpsRoutes(
   env: NodeJS.ProcessEnv = process.env,
   request: typeof fetch = fetch,
 ): void {
+  registerAzureDevOpsPairRoute(app, db, env, request);
+  registerDevOpsStateRoute(app, db, env, request, "tcs");
+  registerDevOpsStateRoute(app, db, env, request, "sogei");
   app.post("/api/tickets/:id/devops", requireOperatorSession(env), async (req: Request, res: Response, next: NextFunction) => {
     const ticketId = Number(req.params.id);
     if (!Number.isSafeInteger(ticketId) || ticketId <= 0) {

@@ -1,7 +1,51 @@
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { test } from "node:test";
+import { DEFAULT_TICKET_CONDITIONS, MONITOR_TICKET_CONDITION } from "@nova/shared";
 import { migrateDatabase } from "./database";
+
+test("creates the editable monitoring condition once for an existing configuration", () => {
+  const db = new Database(":memory:");
+  try {
+    migrateDatabase(db);
+    db.prepare("DELETE FROM schema_migrations WHERE version = 9").run();
+    const previous = DEFAULT_TICKET_CONDITIONS.filter(({ id }) => id !== MONITOR_TICKET_CONDITION.id);
+    const update = db.prepare(`
+      INSERT INTO application_configuration (config_key, config_json) VALUES ('l2_operational', ?)
+      ON CONFLICT(config_key) DO UPDATE SET config_json = excluded.config_json
+    `);
+    const read = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational'");
+    const configuredRules = () => JSON.parse((read.get() as { config_json: string }).config_json).ticketConditions;
+    update.run(JSON.stringify({ ticketConditions: previous, thresholds: { waitingL3AfterHours: 12 } }));
+    migrateDatabase(db);
+    assert.deepEqual(configuredRules(), DEFAULT_TICKET_CONDITIONS.map((rule) => rule.id === MONITOR_TICKET_CONDITION.id
+      ? { ...rule, minHoursInStatus: 12 } : rule));
+    update.run(JSON.stringify({ ticketConditions: previous }));
+    migrateDatabase(db);
+    assert.deepEqual(configuredRules(), previous);
+  } finally {
+    db.close();
+  }
+});
+
+test("moves the old monitoring condition to the ServiceNow waiting-for-distributor state", () => {
+  const db = new Database(":memory:");
+  try {
+    migrateDatabase(db);
+    db.prepare("DELETE FROM schema_migrations WHERE version = 10").run();
+    db.prepare("INSERT INTO application_configuration (config_key, config_json) VALUES ('l2_operational', ?)").run(
+      JSON.stringify({ ticketConditions: [{
+        ...MONITOR_TICKET_CONDITION, status: "", l2Statuses: ["escalated_l3", "awaiting_release"], minHoursInStatus: 12,
+      }] }),
+    );
+    migrateDatabase(db);
+    const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational'")
+      .get() as { config_json: string };
+    assert.deepEqual(JSON.parse(saved.config_json).ticketConditions, [{ ...MONITOR_TICKET_CONDITION, minHoursInStatus: 12 }]);
+  } finally {
+    db.close();
+  }
+});
 
 test("legacy status migrates to L2 status without inferring ServiceNow status", () => {
   const db = new Database(":memory:");

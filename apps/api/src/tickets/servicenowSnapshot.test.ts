@@ -28,6 +28,30 @@ const record = {
   contracts_ci: "",
 };
 
+test("tracks time in the observed ServiceNow state across imports", () => {
+  const db = new Database(":memory:");
+  migrateDatabase(db);
+  const oldDate = "2026-01-15T10:30:00.000Z";
+  const readStatusSince = () => db.prepare(
+    "SELECT servicenow_status_since FROM tickets WHERE sys_id = ?",
+  ).pluck().get(record.sys_id);
+
+  const updatedAt = "2026-01-15 18:31:00";
+  const journal = "15/01/2026 18:31:00 - Operatore (Note di lavoro)\nDettaglio attività";
+  const first = replaceServiceNowOperationalData(db, [{ ...record, servicenow_updated_at: updatedAt, servicenow_journal: journal }]);
+  assert.equal(first.records[0].servicenow_updated_at, updatedAt);
+  assert.equal(first.records[0].servicenow_journal, journal);
+  assert.equal(db.prepare("SELECT servicenow_updated_at FROM tickets WHERE sys_id = ?").pluck().get(record.sys_id), updatedAt);
+  assert.equal(readStatusSince(), first.imported_at);
+  db.prepare("UPDATE tickets SET servicenow_status_since = ? WHERE sys_id = ?").run(oldDate, record.sys_id);
+  replaceServiceNowOperationalData(db, [{ ...record, assigned_to: "Nuovo assegnatario" }]);
+  assert.equal(db.prepare("SELECT servicenow_journal FROM tickets WHERE sys_id = ?").pluck().get(record.sys_id), journal);
+  assert.equal(readStatusSince(), oldDate);
+  const changed = replaceServiceNowOperationalData(db, [{ ...record, state: "Awaiting Vendor" }]);
+  assert.equal(readStatusSince(), changed.imported_at);
+  db.close();
+});
+
 test("replaces the local snapshot only after a complete import", () => {
   const db = new Database(":memory:");
   migrateDatabase(db);
@@ -76,16 +100,19 @@ test("records field changes between imports without treating missing tickets as 
   db.close();
 });
 
-test("keeps the raw ServiceNow assigned-to value distinct from the L2 operator assignment", () => {
+test("keeps application ownership when the ServiceNow assigned-to value changes or is cleared", () => {
   const db = new Database(":memory:");
   migrateDatabase(db);
   replaceServiceNowOperationalData(db, [{ ...record, assigned_to: "Operatore L1" }]);
+  db.prepare("UPDATE tickets SET app_assigned_to = ? WHERE sys_id = ?").run("Operatore applicativo", record.sys_id);
+  replaceServiceNowOperationalData(db, [{ ...record, assigned_to: "Altro operatore L1" }]);
   replaceServiceNowOperationalData(db, [{ ...record, assigned_to: "" }]);
 
-  const ticket = db.prepare("SELECT servicenow_assigned_to, l2_assignee FROM tickets WHERE sys_id = ?")
-    .get(record.sys_id) as { servicenow_assigned_to: string; l2_assignee: string };
+  const ticket = db.prepare("SELECT servicenow_assigned_to, l2_assignee, app_assigned_to FROM tickets WHERE sys_id = ?")
+    .get(record.sys_id) as { servicenow_assigned_to: string; l2_assignee: string; app_assigned_to: string };
   assert.equal(ticket.servicenow_assigned_to, "");
-  assert.equal(ticket.l2_assignee, "Operatore L1");
+  assert.equal(ticket.l2_assignee, "Altro operatore L1");
+  assert.equal(ticket.app_assigned_to, "Operatore applicativo");
   db.close();
 });
 

@@ -97,7 +97,7 @@ test("inactivity uses last_activity_at rather than status_since", async () => {
   assert.equal((await getTicket(2)).monitoring_flags.inactive_ticket, false);
 });
 
-test("DEMO SLA exposes elapsed, remaining, percent, risk, and breach independently of ServiceNow status", async () => {
+test("legacy timestamps no longer produce a simulated SLA risk or breach", async () => {
   const targetHours = MONITORING_CONFIG.slaTargetHours.Medium;
   updateTicket(3, {
     priority: "3 - Moderate",
@@ -111,17 +111,14 @@ test("DEMO SLA exposes elapsed, remaining, percent, risk, and breach independent
 
   const atRisk = await getTicket(3);
   const breached = await getTicket(4);
-  assert.equal(atRisk.monitoring_flags.sla_at_risk, true);
+  assert.equal(atRisk.monitoring_flags.sla_at_risk, false);
   assert.equal(atRisk.monitoring_flags.sla_breached, false);
-  assert.equal(atRisk.sla_metrics.mode, "DEMO");
-  assert.equal(atRisk.sla_metrics.target_hours, targetHours);
-  assert.ok(atRisk.sla_metrics.elapsed_hours !== null && atRisk.sla_metrics.elapsed_hours > 0);
-  assert.ok(atRisk.sla_metrics.remaining_hours !== null && atRisk.sla_metrics.remaining_hours > 0);
-  assert.ok(atRisk.sla_metrics.consumed_percent !== null && atRisk.sla_metrics.consumed_percent >= 80);
+  assert.equal(atRisk.sla_metrics.configured, false);
+  assert.equal(atRisk.sla_metrics.remaining_hours, null);
   assert.equal(atRisk.servicenow_status, "Resolved");
-  assert.equal(breached.monitoring_flags.sla_breached, true);
+  assert.equal(breached.monitoring_flags.sla_breached, false);
   assert.equal(breached.monitoring_flags.sla_at_risk, false);
-  assert.ok(breached.sla_metrics.remaining_hours !== null && breached.sla_metrics.remaining_hours < 0);
+  assert.equal(breached.sla_metrics.remaining_hours, null);
 });
 
 test("status-based flags identify L3, L2 verification, retest today, and KO", async () => {
@@ -177,6 +174,7 @@ test("attention endpoint orders scored open tickets and applies all requested fi
     opened_at: hoursAgo(MONITORING_CONFIG.slaTargetHours.Medium * 0.85),
     severity: "S1",
     l2_assignee: "G. Ferri",
+    last_activity_at: hoursAgo(DEFAULT_OPERATIONAL_CONFIG.thresholds.inactiveAfterHours + 1),
   });
 
   const { response, data } = await request<MonitoredTicket[]>("/api/tickets/attention");
@@ -231,11 +229,11 @@ test("dashboard summary aggregates all active monitoring flags and declares DEMO
   assert.equal(data.retest_due_today, 1);
   assert.equal(data.verification_failed, 1);
   assert.equal(data.inactive_ticket, 2);
-  assert.equal(data.sla_demo_at_risk, 1);
-  assert.equal(data.sla_demo_breached, 1);
+  assert.equal(data.sla_demo_at_risk, 0);
+  assert.equal(data.sla_demo_breached, 0);
 });
 
-test("operational configuration updates thresholds and score weights without changing DEMO SLAs", async () => {
+test("operational configuration updates thresholds and score weights and exposes SLA settings", async () => {
   type ConfigurationResponse = {
     configuration: {
       thresholds: {
@@ -246,6 +244,7 @@ test("operational configuration updates thresholds and score weights without cha
         retestOverdueGraceHours: number;
       };
       attentionScoreWeights: Record<string, number>;
+      serviceSla: { profile: string; queueOrder: string };
       updatedAt: string | null;
     };
     history: Array<{
@@ -253,15 +252,16 @@ test("operational configuration updates thresholds and score weights without cha
       newConfiguration: { thresholds: { inactiveAfterHours: number; waitingL3AfterHours: number } };
       actor: string;
     }>;
-    slaDemo: { mode: "DEMO"; targetHours: Record<string, number> };
   };
   const { response: initialResponse, data: initial } =
     await request<ConfigurationResponse>("/api/configuration/operational");
   assert.equal(initialResponse.status, 200);
   assert.equal(initial.configuration.thresholds.inactiveAfterHours, 24);
-  assert.equal(initial.slaDemo.mode, "DEMO");
+  assert.equal(initial.configuration.serviceSla.profile, "unconfirmed");
+  assert.equal(initial.configuration.serviceSla.queueOrder, "existing");
 
   const draft = {
+    serviceSla: { ...initial.configuration.serviceSla, profile: "standard", workStart: "09:00", workEnd: "18:00" },
     thresholds: {
       ...initial.configuration.thresholds,
       waitingL3AfterHours: 2,
@@ -312,7 +312,7 @@ test("operational configuration updates thresholds and score weights without cha
   assert.equal(invalidResponse.status, 400);
   const { data: stillSaved } = await request<ConfigurationResponse>("/api/configuration/operational");
   assert.equal(stillSaved.configuration.thresholds.waitingL3AfterHours, 2);
-  assert.equal(stillSaved.slaDemo.targetHours.Critical, MONITORING_CONFIG.slaTargetHours.Critical);
+  assert.equal(stillSaved.configuration.serviceSla.profile, "standard");
 
   const { response: resetResponse, data: reset } = await request<ConfigurationResponse>(
     "/api/configuration/operational/reset",

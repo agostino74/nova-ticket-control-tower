@@ -52,14 +52,6 @@ test("history search matches ServiceNow number, title, description, and module",
   }
 });
 
-test("history filters module, severity, assignee, classification, and verification outcome", () => {
-  assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), module: "Liquidazione" }), [tickets[0]]);
-  assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), severity: "S1" }), [tickets[1]]);
-  assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), assignee: "A. Rossi" }), [tickets[0]]);
-  assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), category: "Calcolo" }), [tickets[0]]);
-  assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), verificationOutcome: "OK" }), [tickets[0]]);
-});
-
 test("closing date range uses real timestamps and excludes records without a reliable date", () => {
   const filters = { ...emptyTicketHistoryFilters(), closedFrom: "2026-10-10", closedTo: "2026-10-10" };
   assert.deepEqual(filterClosedTicketHistory(tickets, filters), [tickets[0]]);

@@ -18,7 +18,10 @@ const FIELD_BY_HEADER = new Map<string, keyof Omit<ServiceNowTicketSnapshot, "sy
   ["brevedescrizione", "title"],
   ["descrizione", "description"],
   ["aperto", "opened_at"],
+  ["aggiornato", "servicenow_updated_at"],
+  ["commentienotedilavoro", "servicenow_journal"],
   ["contrattici", "contracts_ci"],
+  ["tag", "tag"],
 ]);
 
 const REQUIRED_HEADERS = ["numero", "priorita", "urgenza", "stato", "brevedescrizione", "aperto"];
@@ -103,6 +106,9 @@ export async function parseServiceNowQueueWorkbook(buffer: Buffer): Promise<Serv
       SNAPSHOT_FIELDS.map((field) => [field, readField(row, columns, field, rowNumber)]),
     ) as Omit<ServiceNowTicketSnapshot, "sys_id">;
     if (Object.values(values).every((value) => value === "")) continue;
+    if (!values.servicenow_updated_at) delete values.servicenow_updated_at;
+    if (!columns.has("servicenow_journal")) delete values.servicenow_journal;
+    if (!columns.has("tag")) delete values.tag;
     if (!values.number) {
       throw new ServiceNowWorkbookImportError(`La riga ${rowNumber} contiene dati ma non ha il Numero del ticket.`);
     }

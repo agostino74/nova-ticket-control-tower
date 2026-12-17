@@ -104,16 +104,34 @@ export interface Ticket {
   severity: string;
   l2_assignee: string;
   servicenow_assigned_to: string;
+  app_assigned_to: string;
   l3_group: string | null;
   escalated_at: string | null;
   ado_id: string | null;
+  tcs_state?: string | null;
+  tcs_state_synced_at?: string | null;
+  tcs_state_sync_failed?: 0 | 1 | null;
+  tcs_work_item_url?: string | null;
+  sogei_work_item_id?: string | null;
+  sogei_work_item_url?: string | null;
+  sogei_detached_ids?: string | null;
+  devops_pair_requires_relink?: 0 | 1 | null;
+  sogei_state?: string | null;
+  sogei_state_synced_at?: string | null;
+  sogei_state_sync_failed?: 0 | 1 | null;
   release: string | null;
   next_action: string | null;
+  highlighted?: 0 | 1;
   next_action_owner: string | null;
+  next_action_category?: NextActionCategory | null;
   next_check_at: string | null;
   next_action_status: NextActionStatus;
   sla_due_at: string;
   servicenow_status: string;
+  servicenow_status_since?: string | null;
+  servicenow_updated_at?: string | null;
+  servicenow_journal?: string | null;
+  tag?: string | null;
   l2_monitoring_status: TicketStatus;
   status_since: string;
   last_activity_at: string;
@@ -127,6 +145,9 @@ export interface ServiceNowRequestSnapshot {
   title: string;
   description: string;
   opened_at: string;
+  servicenow_updated_at?: string;
+  servicenow_journal?: string;
+  tag?: string;
   priority: string;
   urgency: string;
   state: string;
@@ -180,6 +201,10 @@ export interface ClosedTicketHistoryEntry {
   severity: string;
   l2_assignee: string;
   opened_at: string;
+  servicenow_updated_at?: string | null;
+  contracts_ci?: string;
+  sogei_work_item_id?: string | null;
+  sogei_detached_ids?: string | null;
   closed_at: string | null;
   servicenow_status: string;
   l2_monitoring_status: TicketStatus;
@@ -191,6 +216,7 @@ export interface ClosedTicketHistoryEntry {
 }
 
 export interface MonitoredTicket extends Ticket {
+  service_sla?: ServiceTicketSla;
   monitoring_flags: MonitoringFlags;
   sla_metrics: SlaMetrics;
   operational_attention_score: number;
@@ -226,11 +252,228 @@ export interface OperationalSummary {
   sla_demo_breached: number;
 }
 
+export const DASHBOARD_CARD_FIELDS = [
+  "number", "priority", "urgency", "reporter", "servicenow_status", "assignment_group",
+  "internal_group", "distributor", "servicenow_assigned_to", "title", "description", "opened_at", "contracts_ci",
+  "servicenow_status_since", "servicenow_updated_at", "sogei_state", "tcs_state", "app_assigned_to", "highlighted",
+] as const satisfies readonly (keyof Ticket)[];
+export const DASHBOARD_CARD_BASES = ["all", "open", "overdue", "retest", "planning"] as const;
+export const DASHBOARD_CARD_DATE_FIELDS = ["opened_at", "servicenow_status_since", "servicenow_updated_at"] as const satisfies readonly (typeof DASHBOARD_CARD_FIELDS[number])[];
+export const DASHBOARD_CARD_DATE_REFERENCE_TODAY = "today";
+export const DASHBOARD_CARD_DATE_REFERENCE_NOW = "now";
+
+const romeOffset = new Intl.DateTimeFormat("en", { timeZone: "Europe/Rome", timeZoneName: "longOffset" });
+const dashboardCalendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Rome", dateStyle: "short" });
+
+export function dashboardCalendarDate(timestamp: number): string {
+  return dashboardCalendar.format(timestamp);
+}
+
+export function parseDashboardTimestamp(value: string): number {
+  const iso = value.trim().replace(/^(\d{2})\/(\d{2})\/(\d{4})(?= )/, "$3-$2-$1").replace(" ", "T");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/i.test(iso)) return NaN;
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(iso)) return Date.parse(iso);
+
+  const wallTime = Date.parse(`${iso}Z`);
+  if (!Number.isFinite(wallTime) || new Date(wallTime).toISOString().slice(0, 16) !== iso.slice(0, 16)) return NaN;
+  const offsetAt = (timestamp: number) => {
+    const zone = romeOffset.formatToParts(timestamp).find(({ type }) => type === "timeZoneName")?.value;
+    const offset = /GMT([+-])(\d{2}):(\d{2})/.exec(zone ?? "");
+    return offset ? (offset[1] === "-" ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3])) * 60_000 : 0;
+  };
+  const timestamp = wallTime - offsetAt(wallTime);
+  const adjusted = wallTime - offsetAt(timestamp);
+  return adjusted + offsetAt(adjusted) === wallTime ? adjusted : NaN;
+}
+export const DASHBOARD_CARD_OPERATORS = ["equals", "not_equals", "contains", "empty", "not_empty", "greater_than", "less_than", "older_than_days", "any_value", "current_operator"] as const;
+export const DASHBOARD_CARD_ASSIGNEE_FIELDS = ["app_assigned_to", "servicenow_assigned_to"] as const;
+export const DASHBOARD_CARD_MATCH_MODES = ["all", "any"] as const;
+export const DASHBOARD_CARD_COLORS = ["auto", "blue", "red", "yellow", "green"] as const;
+export const DASHBOARD_CARD_SIZES = ["small", "medium", "large"] as const;
+export const MAX_DASHBOARD_CARDS = 24;
+export const MAX_DASHBOARD_CARD_RULES = 12;
+
+export interface DashboardCardRule {
+  field: typeof DASHBOARD_CARD_FIELDS[number];
+  operator: typeof DASHBOARD_CARD_OPERATORS[number];
+  value: string;
+  relative?: {
+    amount: string;
+    unit: "hours" | "days";
+    direction: "before" | "after";
+    reference: "now" | "servicenow_updated_at";
+  };
+}
+
+export interface DashboardCardConfiguration {
+  id: string;
+  label: string;
+  color: typeof DASHBOARD_CARD_COLORS[number];
+  base: typeof DASHBOARD_CARD_BASES[number];
+  includeMevAndCompleted?: boolean;
+  includeMev?: boolean;
+  includeCompleted?: boolean;
+  size?: typeof DASHBOARD_CARD_SIZES[number];
+  row?: number;
+  match: typeof DASHBOARD_CARD_MATCH_MODES[number];
+  rules: DashboardCardRule[];
+}
+
+export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfiguration[] = [
+  { id: "overdue", label: "Controlli scaduti", color: "auto", base: "all", match: "all", rules: [] },
+  { id: "retest", label: "Retest oggi", color: "auto", base: "all", match: "all", rules: [] },
+  { id: "planning", label: "Da pianificare", color: "auto", base: "all", match: "all", rules: [] },
+  { id: "open", label: "Ticket aperti", color: "auto", base: "all", match: "all", rules: [] },
+];
+
+export const QUEUE_CARD_IDS = ["queue-all", "queue-work", "queue-highlighted", "queue-mine"] as const;
+export const DEFAULT_QUEUE_CARDS: DashboardCardConfiguration[] = [
+  { id: "queue-all", label: "Tutti gli aperti", color: "auto", base: "all", match: "all", rules: [] },
+  { id: "queue-work", label: "Da lavorare", color: "auto", base: "all", match: "all", rules: [
+    { field: "servicenow_status", operator: "not_equals", value: "Attesa Utente" },
+    { field: "servicenow_status", operator: "not_equals", value: "Attesa Distributore" },
+  ] },
+  { id: "queue-highlighted", label: "In evidenza", color: "auto", base: "all", includeMev: true, includeCompleted: true, match: "all", rules: [
+    { field: "highlighted", operator: "equals", value: "1" },
+  ] },
+  { id: "queue-mine", label: "Le mie attività", color: "auto", base: "all", match: "any", rules: [
+    { field: "app_assigned_to", operator: "current_operator", value: "" },
+    { field: "servicenow_assigned_to", operator: "current_operator", value: "" },
+  ] },
+];
+
+export const MAX_TICKET_CONDITIONS = 24;
+
+export const NEXT_ACTION_CATEGORIES = ["test", "follow_up", "wait"] as const;
+export const MAX_NEXT_ACTION_RULES = 24;
+export type NextActionCategory = (typeof NEXT_ACTION_CATEGORIES)[number];
+export const NEXT_ACTION_CATEGORY_LABELS: Record<NextActionCategory, string> = {
+  test: "Eseguire test",
+  follow_up: "Sollecitare",
+  wait: "Attendere riscontro",
+};
+
+export type TicketConditionCriterionWithValue =
+  | { field: "status" | "distributor" | "assignmentGroup" | "internalGroup" | "tcsState"; value: string }
+  | { field: "assignedTo" | "contractsCi"; value: "empty" | "not_empty" }
+  | { field: "l2Status"; value: TicketStatus[] }
+  | { field: "minHoursInStatus" | "minHoursInL2Status"; value: number };
+
+export type TicketConditionCriterion = TicketConditionCriterionWithValue
+  | { field: TicketConditionCriterionWithValue["field"]; value: null; operator?: "empty" };
+
+export interface TicketConditionRule {
+  criteria?: TicketConditionCriterion[];
+  match?: DashboardCardConfiguration["match"];
+  nextAction?: string;
+  nextActionCategory?: NextActionCategory;
+  id: string;
+  label: string;
+  status: string;
+  distributor: string;
+  assignmentGroup: string;
+  internalGroup: string;
+  assignedTo: "any" | "empty" | "not_empty";
+  contractsCi?: "any" | "empty" | "not_empty";
+  tcsState?: string;
+  l2Statuses?: TicketStatus[];
+  minHoursInStatus?: number;
+}
+
+export function getTicketConditionCriteria(rule: TicketConditionRule): TicketConditionCriterion[] {
+  if (rule.criteria) return rule.criteria;
+  const criteria: TicketConditionCriterion[] = [];
+  for (const field of ["status", "distributor", "assignmentGroup", "internalGroup", "tcsState"] as const) {
+    const value = rule[field];
+    if (value) criteria.push({ field, value });
+  }
+  for (const field of ["assignedTo", "contractsCi"] as const) {
+    const value = rule[field];
+    if (value && value !== "any") criteria.push({ field, value });
+  }
+  if (rule.l2Statuses?.length) criteria.push({ field: "l2Status", value: rule.l2Statuses });
+  if (rule.minHoursInStatus !== undefined) criteria.push({
+    field: rule.l2Statuses?.length ? "minHoursInL2Status" : "minHoursInStatus",
+    value: rule.minHoursInStatus,
+  });
+  return criteria;
+}
+
+export type NextActionCriterion = DashboardCardRule | { field: "condition" | "card"; value: string };
+
+export interface NextActionRule {
+  id: string;
+  text: string;
+  category?: NextActionCategory;
+  match: DashboardCardConfiguration["match"];
+  rules: NextActionCriterion[];
+}
+
+export function nextActionsFromConditions(conditions: TicketConditionRule[]): NextActionRule[] {
+  return conditions.flatMap(({ id, nextAction, nextActionCategory }) => nextAction?.trim() ? [{
+    id, text: nextAction.trim(), category: nextActionCategory, match: "all",
+    rules: [{ field: "condition", value: id }],
+  }] : []);
+}
+
+export const EMPTY_TICKET_CONDITION = {
+  status: "",
+  distributor: "",
+  assignmentGroup: "",
+  internalGroup: "",
+  assignedTo: "any",
+} as const;
+
+export const TCS_TEST_CONDITION: TicketConditionRule = {
+  ...EMPTY_TICKET_CONDITION, id: "tcs-ready-for-test", label: "DA TESTARE", contractsCi: "not_empty", tcsState: "Resolved",
+};
+
+export const MONITOR_TICKET_CONDITION: TicketConditionRule = {
+  ...EMPTY_TICKET_CONDITION, id: "monitor", label: "DA MONITORARE",
+  status: "Attesa Distributore", minHoursInStatus: 24,
+};
+
+export interface DevOpsStateSyncIssue {
+  ticketNumber: string;
+  workItemId: string;
+  reason: string;
+}
+
+export interface DevOpsStateSyncResult {
+  updated: number;
+  failed: number;
+  failure: string | null;
+  issues?: DevOpsStateSyncIssue[];
+  removed?: DevOpsStateSyncIssue[];
+}
+
+export function extractSogeiId(contractsCi: string): string | undefined {
+  return contractsCi.match(/\]\s*[:=-]?\s*(\d+)/)?.[1] ?? contractsCi.match(/\d+/)?.[0];
+}
+
+export const DEFAULT_TICKET_CONDITIONS: TicketConditionRule[] = [
+  { ...EMPTY_TICKET_CONDITION, id: "closed", label: "CHIUSO", status: "Completato" },
+  TCS_TEST_CONDITION,
+  MONITOR_TICKET_CONDITION,
+  { ...EMPTY_TICKET_CONDITION, id: "sogei", label: "IN RILASCIO SOGEI", distributor: "SOGEI" },
+  { ...EMPTY_TICKET_CONDITION, id: "tcs", label: "IN RILASCIO TCS", distributor: "TELECONSYS Spa" },
+  { ...EMPTY_TICKET_CONDITION, id: "l1", label: "IN LAVORAZIONE (L1)", assignmentGroup: "ASSISTENZA NOVA L1 ADS", assignedTo: "not_empty" },
+  { ...EMPTY_TICKET_CONDITION, id: "intake", label: "DA PRENDERE IN CARICO (L2)", assignmentGroup: "ASSISTENZA NOVA L1 ADS", assignedTo: "empty" },
+  { ...EMPTY_TICKET_CONDITION, id: "l3", label: "IN GESTIONE L3", internalGroup: "NOVA L3 ADS" },
+  { ...EMPTY_TICKET_CONDITION, id: "l2", label: "IN LAVORAZIONE L2", assignmentGroup: "ASSISTENZA NOVA L2 ADS", status: "Attivo" },
+];
+
 export interface OperationalConfiguration {
+  serviceSla?: ServiceSlaConfiguration;
+  ticketConditions?: TicketConditionRule[];
+  nextActionRules?: NextActionRule[];
   sogeiTicketUrlBase: string;
   groupCardFilters: OperationalGroupCardFilters;
   groupCardFilterModes: OperationalGroupCardFilterModes;
+  dashboardCards: DashboardCardConfiguration[];
+  queueCards?: DashboardCardConfiguration[];
   azureDevOps: AzureDevOpsConfiguration;
+  azureDevOpsSogei?: AzureDevOpsConfiguration;
   thresholds: {
     inactiveAfterHours: number;
     waitingL3AfterHours: number;
@@ -240,6 +483,40 @@ export interface OperationalConfiguration {
   };
   attentionScoreWeights: Record<MonitoringFlag, number>;
   updatedAt: string | null;
+}
+
+export interface ServiceSlaConfiguration {
+  profile: "unconfirmed" | "standard" | "premium";
+  workStart: string;
+  workEnd: string;
+  saturdayStart: string;
+  saturdayEnd: string;
+  holidays: string[];
+  troiCategoryByPriority: Partial<Record<string, 1 | 2 | 3 | 4>>;
+  queueOrder: "existing" | "nearest" | "troi_first" | "trra_first";
+}
+
+export const DEFAULT_SERVICE_SLA: ServiceSlaConfiguration = {
+  profile: "unconfirmed", workStart: "08:00", workEnd: "20:00",
+  saturdayStart: "08:00", saturdayEnd: "14:00", holidays: [],
+  troiCategoryByPriority: {}, queueOrder: "existing",
+};
+
+export interface ServiceSlaPhase {
+  indicator: "TRRA" | "TROI";
+  observedHours: number;
+  elapsedHours: number | null;
+  targetHours: number | null;
+  maxHours: number | null;
+  remainingHours: number | null;
+  status: "running" | "paused" | "finished";
+  incompleteStart: boolean;
+}
+
+export interface ServiceTicketSla {
+  phases: ServiceSlaPhase[];
+  reopenings: number;
+  firstObservation: string | null;
 }
 
 export interface OperationalGroupCardFilter {
@@ -277,6 +554,13 @@ export interface AzureDevOpsConfiguration {
   };
 }
 
+export interface DevOpsPairResult {
+  linked: boolean;
+  tcs: { id: string; url: string } | null;
+  sogei: { id: string; url: string } | null;
+  error?: string;
+}
+
 export interface OperationalConfigurationEvent {
   id: number;
   previousConfiguration: Omit<OperationalConfiguration, "updatedAt">;
@@ -307,6 +591,8 @@ export interface TicketEvent {
   description: string;
   actor: string;
   created_at: string;
+  source?: "servicenow" | "application";
+  field_name?: string | null;
 }
 
 export interface DashboardSummary {

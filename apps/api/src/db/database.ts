@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { MAX_TICKET_CONDITIONS, MONITOR_TICKET_CONDITION, TCS_TEST_CONDITION, type TicketConditionRule } from "@nova/shared";
 
 const STATUSES = [
   "new",
@@ -61,6 +62,7 @@ export function migrateDatabase(db: Database.Database): void {
         ado_id TEXT,
         release TEXT,
         next_action TEXT,
+        highlighted INTEGER NOT NULL DEFAULT 0 CHECK (highlighted IN (0, 1)),
         next_action_owner TEXT,
         next_check_at TEXT,
         sla_due_at TEXT NOT NULL,
@@ -96,6 +98,17 @@ export function migrateDatabase(db: Database.Database): void {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS ticket_event_timeline_removals (
+        event_id INTEGER PRIMARY KEY REFERENCES ticket_events(id),
+        removed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ticket_event_action_values (
+        event_id INTEGER PRIMARY KEY REFERENCES ticket_events(id),
+        old_value TEXT,
+        new_value TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at TEXT NOT NULL
@@ -126,6 +139,23 @@ export function migrateDatabase(db: Database.Database): void {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (ticket_id, target_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS ticket_sogei_ci_states (
+        ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+        contracts_ci TEXT NOT NULL,
+        project_url TEXT NOT NULL,
+        work_item_state TEXT,
+        synced_at TEXT,
+        sync_failed INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS ticket_devops_detached (
+        ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        target_key TEXT NOT NULL,
+        project_key TEXT NOT NULL,
+        work_item_id TEXT NOT NULL,
+        PRIMARY KEY (ticket_id, target_key, project_key, work_item_id)
       );
 
       CREATE TABLE IF NOT EXISTS servicenow_queue_snapshot (
@@ -174,6 +204,61 @@ export function migrateDatabase(db: Database.Database): void {
       );
     `);
 
+    addColumn(db, "ticket_devops_links", "project_url", "TEXT");
+    addColumn(db, "ticket_devops_links", "correlation_tag", "TEXT");
+    addColumn(db, "ticket_devops_links", "linked_at", "TEXT");
+    addColumn(db, "ticket_devops_links", "relink_required", "INTEGER NOT NULL DEFAULT 0");
+    if (!columns(db, "ticket_devops_links").has("state_synced_at")) {
+      const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational' AND json_valid(config_json)")
+        .get() as { config_json: string } | undefined;
+      const config = saved && JSON.parse(saved.config_json) as { ticketConditions?: TicketConditionRule[] } | undefined;
+      const rules = config?.ticketConditions;
+      if (config && Array.isArray(rules) && rules.length < MAX_TICKET_CONDITIONS
+        && !rules.some((rule) => rule?.id === TCS_TEST_CONDITION.id)) {
+        const closedIndex = rules.findIndex((rule) => rule?.id === "closed");
+        rules.splice(closedIndex + 1, 0, TCS_TEST_CONDITION);
+        db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+          .run(JSON.stringify(config));
+      }
+    }
+    addColumn(db, "ticket_devops_links", "work_item_state", "TEXT");
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 9").get()) {
+      const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational' AND json_valid(config_json)")
+        .get() as { config_json: string } | undefined;
+      const config = saved && JSON.parse(saved.config_json) as {
+        ticketConditions?: TicketConditionRule[]; thresholds?: { waitingL3AfterHours?: number };
+      } | undefined;
+      const rules = config?.ticketConditions;
+      if (config && Array.isArray(rules) && rules.length < MAX_TICKET_CONDITIONS
+        && !rules.some((rule) => rule?.id === MONITOR_TICKET_CONDITION.id || rule?.label?.trim().toUpperCase() === MONITOR_TICKET_CONDITION.label)) {
+        const priorityIndex = Math.max(rules.findIndex((rule) => rule?.id === "closed"),
+          rules.findIndex((rule) => rule?.id === TCS_TEST_CONDITION.id));
+        const previousThreshold = config.thresholds?.waitingL3AfterHours;
+        const minHoursInStatus = typeof previousThreshold === "number" && previousThreshold >= 0 && previousThreshold <= 720
+          ? previousThreshold : MONITOR_TICKET_CONDITION.minHoursInStatus;
+        rules.splice(priorityIndex + 1, 0, { ...MONITOR_TICKET_CONDITION, minHoursInStatus });
+        db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+          .run(JSON.stringify(config));
+      }
+      db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (9, datetime('now'))");
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 10").get()) {
+      const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational' AND json_valid(config_json)")
+        .get() as { config_json: string } | undefined;
+      const config = saved && JSON.parse(saved.config_json) as { ticketConditions?: TicketConditionRule[] } | undefined;
+      const monitor = Array.isArray(config?.ticketConditions)
+        ? config.ticketConditions.find((rule) => rule?.id === MONITOR_TICKET_CONDITION.id) : undefined;
+      if (monitor?.l2Statuses?.length) {
+        monitor.status ||= "Attesa Distributore";
+        delete monitor.l2Statuses;
+        db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+          .run(JSON.stringify(config));
+      }
+      db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (10, datetime('now'))");
+    }
+    addColumn(db, "ticket_devops_links", "state_synced_at", "TEXT");
+    addColumn(db, "ticket_devops_links", "state_sync_failed", "INTEGER NOT NULL DEFAULT 0");
+    addColumn(db, "ticket_devops_links", "state_sync_project_url", "TEXT");
     addColumn(db, "servicenow_queue_snapshot", "description", "TEXT NOT NULL DEFAULT ''");
     addColumn(db, "servicenow_queue_snapshot", "urgency", "TEXT NOT NULL DEFAULT ''");
     addColumn(db, "servicenow_queue_snapshot", "requester", "TEXT NOT NULL DEFAULT ''");
@@ -181,6 +266,9 @@ export function migrateDatabase(db: Database.Database): void {
     addColumn(db, "servicenow_queue_snapshot", "distributor", "TEXT NOT NULL DEFAULT ''");
     addColumn(db, "servicenow_queue_snapshot", "contracts_ci", "TEXT NOT NULL DEFAULT ''");
     addColumn(db, "servicenow_snapshot_state", "source_file_name", "TEXT");
+    addColumn(db, "servicenow_queue_snapshot", "servicenow_updated_at", "TEXT");
+    addColumn(db, "servicenow_queue_snapshot", "servicenow_journal", "TEXT");
+    addColumn(db, "servicenow_queue_snapshot", "tag", "TEXT");
     addColumn(db, "servicenow_snapshot_state", "source_file_modified_at", "TEXT");
 
     const ticketColumns = columns(db, "tickets");
@@ -196,6 +284,7 @@ export function migrateDatabase(db: Database.Database): void {
     addColumn(db, "tickets", "contracts_ci", "TEXT NOT NULL DEFAULT ''");
     addColumn(db, "tickets", "source", "TEXT NOT NULL DEFAULT 'demo'");
     addColumn(db, "tickets", "servicenow_assigned_to", "TEXT NOT NULL DEFAULT ''");
+    addColumn(db, "tickets", "app_assigned_to", "TEXT NOT NULL DEFAULT ''");
     if (!hadServiceNowAssignedTo && ticketColumns.has("sys_id")) {
       db.exec(`
         UPDATE tickets
@@ -210,11 +299,19 @@ export function migrateDatabase(db: Database.Database): void {
       db.exec("UPDATE tickets SET source = 'manual' WHERE sys_id LIKE 'LOCAL-%'");
     }
     addColumn(db, "tickets", "servicenow_status", "TEXT NOT NULL DEFAULT 'Not imported'");
+    addColumn(db, "tickets", "servicenow_status_since", "TEXT");
+    addColumn(db, "tickets", "servicenow_updated_at", "TEXT");
+    addColumn(db, "tickets", "servicenow_journal", "TEXT");
+    addColumn(db, "tickets", "tag", "TEXT");
     addColumn(db, "tickets", "l2_monitoring_status", `TEXT CHECK (l2_monitoring_status IN (${statusConstraint}))`);
     addColumn(db, "tickets", "status_since", "TEXT");
     addColumn(db, "tickets", "last_activity_at", "TEXT");
     addColumn(db, "tickets", "next_action", "TEXT");
+    addColumn(db, "tickets", "highlighted", "INTEGER NOT NULL DEFAULT 0 CHECK (highlighted IN (0, 1))");
     addColumn(db, "tickets", "next_action_owner", "TEXT");
+    addColumn(db, "tickets", "next_action_category", "TEXT");
+    db.exec("UPDATE tickets SET next_action_category = NULL WHERE next_action_category = 'release'");
+    addColumn(db, "ticket_event_action_values", "related_action_id", "INTEGER REFERENCES ticket_events(id)");
     addColumn(db, "tickets", "next_check_at", "TEXT");
 
     if (!hadL2MonitoringStatus && hadLegacyStatus) {
@@ -265,9 +362,12 @@ export function migrateDatabase(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_tickets_last_activity ON tickets(last_activity_at);
       CREATE INDEX IF NOT EXISTS idx_tickets_next_check ON tickets(next_check_at);
       CREATE INDEX IF NOT EXISTS idx_events_ticket ON ticket_events(ticket_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_action_values_related ON ticket_event_action_values(related_action_id);
       CREATE INDEX IF NOT EXISTS idx_verifications_ticket ON verifications(ticket_id, verified_at);
       CREATE INDEX IF NOT EXISTS idx_servicenow_imports_date ON servicenow_import_batches(imported_at, id);
       CREATE INDEX IF NOT EXISTS idx_servicenow_import_changes_import ON servicenow_import_changes(import_id, id);
+      CREATE INDEX IF NOT EXISTS idx_servicenow_import_changes_sys_id ON servicenow_import_changes(sys_id, import_id);
+      CREATE INDEX IF NOT EXISTS idx_servicenow_import_changes_number ON servicenow_import_changes(number COLLATE NOCASE);
       CREATE TRIGGER IF NOT EXISTS ticket_events_no_update
       BEFORE UPDATE ON ticket_events
       BEGIN

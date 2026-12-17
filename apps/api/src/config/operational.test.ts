@@ -31,9 +31,54 @@ test("operational configuration persists, validates, audits changes, and resets 
     .run(JSON.stringify(legacyConfig));
   assert.equal(getOperationalConfiguration(db).sogeiTicketUrlBase, "");
   assert.deepEqual(getOperationalConfiguration(db).groupCardFilters, defaults.groupCardFilters);
+  assert.deepEqual(getOperationalConfiguration(db).dashboardCards, defaults.dashboardCards);
+  db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+    .run(JSON.stringify({
+      ...legacyConfig,
+      queueCards: defaults.queueCards?.map((card) => card.id === "queue-work" ? { ...card, base: "open" } : card),
+    }));
+  assert.deepEqual(getOperationalConfiguration(db).queueCards, defaults.queueCards);
+  db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+    .run(JSON.stringify({
+      ...legacyConfig,
+      ticketConditions: defaults.ticketConditions.map((rule) => rule.id === "l1"
+        ? { ...rule, nextAction: "Verificare il ticket con L1.", nextActionCategory: "follow_up" } : rule),
+    }));
+  assert.deepEqual(getOperationalConfiguration(db).nextActionRules, [{
+    id: "l1", text: "Verificare il ticket con L1.", category: "follow_up", match: "all",
+    rules: [{ field: "condition", value: "l1" }],
+  }]);
+  db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+    .run(JSON.stringify({
+      ...legacyConfig,
+      nextActionRules: [{
+        id: "l1", text: "Controllare la consegna.", category: "release", match: "all",
+        rules: [{ field: "condition", value: "l1" }],
+      }],
+    }));
+  const [retiredCategoryAction] = getOperationalConfiguration(db).nextActionRules ?? [];
+  assert.equal(retiredCategoryAction.text, "Controllare la consegna.");
+  assert.equal(retiredCategoryAction.category, undefined);
+  db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+    .run(JSON.stringify({
+      ...legacyConfig,
+      dashboardCards: defaults.dashboardCards.map(({ color: _color, ...card }) => card),
+    }));
+  assert.deepEqual(getOperationalConfiguration(db).dashboardCards, defaults.dashboardCards);
 
   const changed = {
     ...defaults,
+    ticketConditions: defaults.ticketConditions?.map((rule) =>
+      rule.id === "l1" ? { ...rule, nextAction: "Verificare il ticket con L1.", nextActionCategory: "follow_up" as const } : rule),
+    dashboardCards: defaults.dashboardCards.map((card) => card.id === "retest" ? {
+      ...card,
+      color: "green" as const,
+      base: "all" as const,
+      rules: [
+        { field: "servicenow_status" as const, operator: "equals" as const, value: "Attesa Distributore" },
+        { field: "distributor" as const, operator: "equals" as const, value: "Teleconsys SPA" },
+      ],
+    } : card),
     sogeiTicketUrlBase: "https://sogei.example/ticket",
     azureDevOps: {
       ...defaults.azureDevOps,
@@ -46,6 +91,10 @@ test("operational configuration persists, validates, audits changes, and resets 
     thresholds: { ...defaults.thresholds, inactiveAfterHours: 36 },
     attentionScoreWeights: { ...defaults.attentionScoreWeights, waiting_l3: 27 },
   };
+  assert.throws(() => saveOperationalConfiguration(db, {
+    ...changed,
+    dashboardCards: [changed.dashboardCards[0], changed.dashboardCards[0]],
+  }), ZodError);
   assert.throws(() => saveOperationalConfiguration(db, {
     ...changed,
     thresholds: { ...changed.thresholds, inactiveAfterHours: -1 },
@@ -102,6 +151,8 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.equal(saved.thresholds.inactiveAfterHours, 36);
   assert.equal(saved.sogeiTicketUrlBase, "https://sogei.example/ticket");
   assert.deepEqual(saved.groupCardFilters, changed.groupCardFilters);
+  assert.deepEqual(saved.dashboardCards, changed.dashboardCards);
+  assert.deepEqual(saved.ticketConditions, changed.ticketConditions);
   assert.deepEqual(saved.azureDevOps, changed.azureDevOps);
   assert.equal(saved.attentionScoreWeights.waiting_l3, 27);
   assert.ok(saved.updatedAt);
@@ -115,6 +166,7 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.deepEqual(reset.thresholds, defaults.thresholds);
   assert.equal(reset.sogeiTicketUrlBase, "");
   assert.deepEqual(reset.groupCardFilters, defaults.groupCardFilters);
+  assert.deepEqual(reset.dashboardCards, defaults.dashboardCards);
   assert.deepEqual(reset.azureDevOps, defaults.azureDevOps);
   assert.deepEqual(reset.attentionScoreWeights, defaults.attentionScoreWeights);
   assert.equal(getOperationalConfigurationHistory(db).length, 2);

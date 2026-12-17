@@ -16,8 +16,6 @@ function ticketByNumber(number: string) {
 }
 
 test("demo data covers the dashboard monitoring scenarios and preserves other assignees", () => {
-  const breached = ticketByNumber("INC1004520");
-  const atRisk = ticketByNumber("INC1004864");
   const overdue = ticketByNumber("INC1004798");
   const missingAction = ticketByNumber("INC1004880");
   const incompletePlan = ticketByNumber("INC1004760");
@@ -30,8 +28,6 @@ test("demo data covers the dashboard monitoring scenarios and preserves other as
     .run(new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString());
   const regular = ticketByNumber("INC1004822");
 
-  assert.equal(breached.monitoring_flags.sla_breached, true);
-  assert.equal(atRisk.monitoring_flags.sla_at_risk, true);
   assert.equal(overdue.monitoring_flags.action_overdue, true);
   assert.equal(overdue.monitoring_flags.waiting_l3, true);
   assert.equal(missingAction.monitoring_flags.action_missing, true);

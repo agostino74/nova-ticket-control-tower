@@ -7,6 +7,7 @@ import type { Server } from "node:http";
 import { once } from "node:events";
 import { zipSync, strToU8 } from "fflate";
 import { after, before, test } from "node:test";
+import type { TicketEvent } from "@nova/shared";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
@@ -43,13 +44,13 @@ after(async () => {
   fs.rmSync(downloadDirectory, { recursive: true, force: true });
 });
 
-async function workbookBuffer(): Promise<Buffer> {
+async function workbookBuffer(internalGroup = "NOVA L3 ADS", tag = "NO_GAR"): Promise<Buffer> {
   const rows = [[
     "Numero", "Priorità", "Urgenza", "Requester", "Stato", "Gruppo assegnatario", "Gruppo Interno",
-    "Distributore", "Assegnato a", "Breve descrizione", "Descrizione", "Aperto", "Contratti CI",
+    "Distributore", "Assegnato a", "Breve descrizione", "Descrizione", "Aperto", "Contratti CI", "TAG",
   ], [
     "RITM0426954", "2 - Alta", "1 - Alta", "Giammarco Reale", "Completato", "ASSISTENZA NOVA L2 ADS",
-    "NOVA L3 ADS", "SOGEI", "", "NOVA - AOOAN", "Testo completo\nsu due righe", "2026-11-30 10:40:58", "180786",
+    internalGroup, "SOGEI", "", "NOVA - AOOAN", "Testo completo\nsu due righe", "2026-11-30 10:40:58", "180786", tag,
   ]];
   const columnName = (column: number) => {
     let remaining = column;
@@ -123,6 +124,7 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
   assert.equal(payload.records[0].description, "Testo completo\nsu due righe");
   assert.equal(payload.records[0].requester, "Giammarco Reale");
   assert.equal(payload.records[0].distributor, "SOGEI");
+  assert.equal(payload.records[0].tag, "NO_GAR");
   const operationalTickets = listTickets(db, {});
   assert.equal(operationalTickets.length, 1);
   assert.equal(operationalTickets[0].source, "servicenow");
@@ -134,13 +136,14 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
   assert.equal(operationalTickets[0].l3_group, "NOVA L3 ADS");
   assert.equal(operationalTickets[0].priority, "2 - High");
   assert.equal(operationalTickets[0].urgency, "1 - Alta");
+  assert.equal(operationalTickets[0].tag, "NO_GAR");
   assert.equal(operationalTickets[0].sla_metrics.configured, false);
 
   const olderFile = path.join(downloadDirectory, "sc_req_item.xlsx");
   const newerFile = path.join(downloadDirectory, "sc_req_item (1).xlsx");
   const workbook = await workbookBuffer();
   fs.writeFileSync(olderFile, workbook);
-  fs.writeFileSync(newerFile, workbook);
+  fs.writeFileSync(newerFile, await workbookBuffer("SOGEI ADS", "GAR"));
   fs.utimesSync(olderFile, new Date(), new Date(Date.now() - 5 * 60 * 1000));
   fs.utimesSync(newerFile, new Date(), new Date(Date.now() - 60 * 1000));
 
@@ -160,17 +163,31 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
   const unchangedResult = await unchangedImport.json() as { status: string; fileName?: string };
   assert.deepEqual(unchangedResult, { status: "not_newer", fileName: "sc_req_item (1).xlsx", fileModifiedAt: latestResult.fileModifiedAt });
 
+  const detailUrl = `${baseUrl}/api/tickets/${operationalTickets[0].id}`;
+  const detailResponse = await fetch(detailUrl, { headers: { cookie: operatorCookie } });
+  assert.equal(detailResponse.status, 200);
+  const detail = await detailResponse.json() as { internal_group: string; tag: string; events: TicketEvent[] };
+  assert.equal(detail.internal_group, "SOGEI ADS");
+  assert.equal(detail.tag, "GAR");
+  assert.equal(detail.events.find((event) => event.event_type === "imported")?.source, "servicenow");
+  assert.deepEqual(detail.events.filter((event) => event.source === "servicenow" && event.field_name === "internal_group")
+    .map((event) => event.description), ["NOVA L3 ADS → SOGEI ADS"]);
+  const eventsResponse = await fetch(`${detailUrl}/events`, { headers: { cookie: operatorCookie } });
+  assert.equal(eventsResponse.status, 200);
+  assert.deepEqual(await eventsResponse.json(), detail.events);
+
   const invalid = await fetch(`${baseUrl}/api/servicenow/queue/snapshot/import-xlsx`, {
     method: "POST",
     headers: { "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", cookie: operatorCookie },
     body: new TextEncoder().encode("not an xlsx"),
   });
   assert.equal(invalid.status, 400);
-  assert.deepEqual(getServiceNowQueueSnapshot(db).records, payload.records);
+  const updatedRecords = [{ ...payload.records[0], internal_group: "SOGEI ADS", tag: "GAR" }];
+  assert.deepEqual(getServiceNowQueueSnapshot(db).records, updatedRecords);
   assert.equal(listTickets(db, {}).length, 1);
   assert.ok(listClosedTicketHistory(db)[0]?.closed_at);
 
-  replaceServiceNowOperationalData(db, [{ ...payload.records[0], state: "Chiuso" }]);
+  replaceServiceNowOperationalData(db, [{ ...updatedRecords[0], state: "Chiuso" }]);
   assert.equal(listTickets(db, {})[0].l2_monitoring_status, "closed");
   assert.equal(listClosedTicketHistory(db).length, 1);
   assert.equal(

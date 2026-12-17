@@ -8,7 +8,7 @@ import type {
   Ticket,
   VerificationOutcome,
 } from "@nova/shared";
-import { MONITORING_CONFIG, evaluateSla } from "../config/sla";
+import { MONITORING_CONFIG } from "../config/sla";
 import { getDefaultOperationalConfiguration } from "../config/operational";
 
 type OperationalConfigValues = Omit<OperationalConfiguration, "updatedAt">;
@@ -65,8 +65,7 @@ export function monitorTicket(
   config: OperationalConfigValues = getDefaultOperationalConfiguration(),
 ): MonitoredTicket {
   const nextActionStatus = classifyNextAction(ticket, now);
-  const sla: SlaMetrics = ticket.source === "servicenow"
-    ? {
+  const sla: SlaMetrics = {
       mode: MONITORING_CONFIG.mode,
       configured: false,
       level: null,
@@ -77,8 +76,7 @@ export function monitorTicket(
       due_at: null,
       at_risk: false,
       breached: false,
-    }
-    : evaluateSla(ticket, now);
+    };
   const lastActivityAt = Date.parse(ticket.last_activity_at);
   const inactiveAfterMs = config.thresholds.inactiveAfterHours * 60 * 60 * 1000;
   const statusSince = Date.parse(ticket.status_since);
@@ -181,7 +179,6 @@ export function getAttentionTickets(
     .filter((ticket) => !filters.monitoringFlag || ticket.monitoring_flags[filters.monitoringFlag])
     .sort((left, right) =>
       right.operational_attention_score - left.operational_attention_score
-      || (left.sla_metrics.remaining_hours ?? Number.POSITIVE_INFINITY) - (right.sla_metrics.remaining_hours ?? Number.POSITIVE_INFINITY)
       || left.opened_at.localeCompare(right.opened_at)
       || left.id - right.id);
 }

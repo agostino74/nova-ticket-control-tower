@@ -37,6 +37,23 @@ async function request<T>(path: string, method: string, body?: unknown) {
   return { response, data: await response.json() as T };
 }
 
+test("claims a ticket for the signed-in operator and records the assignment once", async () => {
+  const path = "/api/tickets/1/claim";
+  const before = await request<TicketDetail>("/api/tickets/1", "GET");
+  const first = await request<TicketDetail>(path, "POST", { app_assigned_to: "Un altro operatore" });
+  assert.equal(first.response.status, 200);
+  assert.equal(first.data.app_assigned_to, testOperatorEnv.CONTROL_TOWER_OPERATOR_NAME);
+  assert.equal(first.data.servicenow_assigned_to, before.data.servicenow_assigned_to);
+  assert.equal(first.data.l2_assignee, before.data.l2_assignee);
+  const retry = await request<TicketDetail>(path, "POST");
+  assert.equal(retry.response.status, 200);
+  assert.equal(retry.data.events.filter((event) => event.event_type === "claimed").length, 1);
+  db.prepare("UPDATE tickets SET app_assigned_to = ? WHERE id = 1").run("Altro operatore");
+  assert.equal((await request(path, "POST")).response.status, 409);
+  assert.equal((await request<TicketDetail>("/api/tickets/1", "GET")).data.app_assigned_to, "Altro operatore");
+  db.prepare("UPDATE tickets SET app_assigned_to = '' WHERE id = 1").run();
+});
+
 test("classifies overdue, missing, incomplete, and regular next actions", async () => {
   const past = "2020-01-01T00:00:00.000Z";
   const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
@@ -99,6 +116,42 @@ test("action changes atomically update activity and append one event per changed
     .every((event) => event.created_at === data.last_activity_at));
   assert.ok(data.events.every((event, index, events) =>
     index === 0 || Date.parse(events[index - 1].created_at) <= Date.parse(event.created_at)));
+});
+
+test("saves timeline removals atomically and restores the previous action and owner", async () => {
+  db.prepare("UPDATE tickets SET next_action_category = 'release' WHERE id = 1").run();
+  const { data: beforeRemoval } = await request<TicketDetail>("/api/tickets/1", "GET");
+  const { data: updated } = await request<TicketDetail>("/api/tickets/1", "PATCH", {
+    next_action: "Nota da conservare", next_action_owner: "Nuovo owner", next_action_category: "test",
+  });
+  assert.equal(updated.next_action_category, "test");
+  const action = updated.events.filter((event) => event.event_type === "next_action").at(-1);
+  const owner = updated.events.filter((event) => event.event_type === "next_action_owner").at(-1);
+  assert.ok(action);
+  assert.ok(owner);
+  const imported = db.prepare(`
+    INSERT INTO ticket_events (ticket_id, event_type, description, actor, created_at)
+    VALUES (1, 'imported', 'Import XLSX', 'Import XLSX', ?)
+  `).run(new Date().toISOString());
+  assert.equal((await request("/api/tickets/2/events/remove", "POST", { eventIds: [action.id] })).response.status, 404);
+  const path = "/api/tickets/1/events/remove";
+  assert.equal((await request(path, "POST", { eventIds: [action.id, Number(imported.lastInsertRowid)] })).response.status, 404);
+  assert.equal((await request<TicketDetail>("/api/tickets/1", "GET")).data.next_action, updated.next_action);
+  db.prepare("INSERT INTO ticket_event_timeline_removals (event_id, removed_at) VALUES (?, ?)")
+    .run(action.id, new Date().toISOString());
+  const eventIds = [action.id, owner.id];
+  assert.equal((await request(path, "POST", { eventIds })).response.status, 200);
+  assert.equal((await request(path, "POST", { eventIds })).response.status, 200);
+  const { data: detail } = await request<TicketDetail>("/api/tickets/1", "GET");
+  assert.equal(detail.next_action, beforeRemoval.next_action);
+  assert.equal(detail.next_action_owner, beforeRemoval.next_action_owner);
+  assert.equal(detail.next_action_category, null);
+  assert.equal(detail.last_activity_at, updated.last_activity_at);
+  assert.ok(!detail.events.some((event) => event.id === action.id));
+  assert.ok(!detail.events.some((event) => event.id === owner.id));
+  assert.ok(detail.events.some((event) => event.id === Number(imported.lastInsertRowid)));
+  assert.deepEqual((await request<TicketEvent[]>("/api/tickets/1/events", "GET")).data, detail.events);
+  assert.ok(db.prepare("SELECT id FROM ticket_events WHERE id = ?").get(action.id));
 });
 
 test("a failed event insert rolls back ticket fields and activity timestamp", async () => {

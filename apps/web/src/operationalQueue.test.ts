@@ -1,22 +1,104 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MonitoredTicket } from "@nova/shared";
+import { EMPTY_TICKET_CONDITION, MONITOR_TICKET_CONDITION, type MonitoredTicket, type OperationalConfiguration, type TicketConditionRule } from "@nova/shared";
 import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
 import {
-  DEMO_OPERATOR,
   emptyOperationalFilters,
   filterOperationalTickets,
-  getFlowNextAction,
+  getNextAction,
   getServiceNowStatusCardKey,
-  getQueueSection,
   getSeverityDistribution,
   getSogeiTicketReference,
   getTicketCondition,
-  groupOperationalTickets,
-  sortByOperationalAttention,
+  groupTicketsByCondition,
+  sortQueueTickets,
+  sortQueueByColumn,
   type OperationalFilters,
 } from "./operationalQueue";
 import { makeMonitoredTicket } from "./operationalQueue.fixtures";
+
+test("condition criteria on the same field can match alternatives or require all criteria", () => {
+  const ticket = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", distributor: "SOGEI" };
+  const rule: TicketConditionRule = {
+    ...EMPTY_TICKET_CONDITION, id: "release", label: "In rilascio", match: "any",
+    criteria: [{ field: "distributor", value: "SOGEI" }, { field: "distributor", value: "TELECONSYS Spa" }],
+  };
+  assert.equal(getTicketCondition(ticket, [rule]), rule.label);
+  assert.equal(getTicketCondition({ ...ticket, distributor: "TELECONSYS Spa" }, [rule]), rule.label);
+  assert.equal(getTicketCondition(ticket, [{ ...rule, match: "all" }]), "Attivo");
+  assert.equal(getTicketCondition(ticket, [{
+    ...rule, match: "all", criteria: [{ field: "status", value: "Attivo" }, { field: "distributor", value: "SOGEI" }],
+  }]), rule.label);
+  assert.equal(getTicketCondition(ticket, [{
+    ...rule, criteria: [{ field: "status", value: null }, { field: "distributor", value: "TELECONSYS Spa" }],
+  }]), "Attivo");
+  assert.equal(getTicketCondition(ticket, [{
+    ...rule, criteria: [{ field: "status", value: null }],
+  }]), rule.label);
+  const emptyDistributor: TicketConditionRule = {
+    ...rule, criteria: [{ field: "distributor", value: null, operator: "empty" }],
+  };
+  assert.equal(getTicketCondition(ticket, [emptyDistributor]), "Attivo");
+  assert.equal(getTicketCondition({ ...ticket, distributor: " " }, [emptyDistributor]), rule.label);
+});
+
+test("the first matching configured action takes precedence over a user note", () => {
+  const ticket = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", next_action: null };
+  const rule = { ...EMPTY_TICKET_CONDITION, label: "In lavorazione", status: "Attivo" };
+  const rules = [
+    { ...rule, id: "closed", status: "Chiuso", nextAction: "Ignorare" },
+    { ...rule, id: "badge-only", nextAction: "  " },
+    { ...rule, id: "first", nextAction: " Prima azione ", nextActionCategory: "follow_up" as const },
+    { ...rule, id: "second", nextAction: "Seconda azione" },
+  ];
+  assert.deepEqual(getNextAction(ticket, { ticketConditions: rules }), { text: "Prima azione", source: "automatic", category: "follow_up" });
+  assert.deepEqual(getNextAction({ ...ticket, next_action: "  Azione utente  ", next_action_owner: "Owner" }, { ticketConditions: rules }),
+    { text: "Prima azione", source: "automatic", category: "follow_up" });
+  assert.deepEqual(getNextAction({ ...ticket, next_action: "  Azione utente  ", next_action_owner: "Owner" }, { nextActionRules: [] }),
+    { text: "Azione utente", source: "user", owner: "Owner", category: null });
+  assert.deepEqual(filterOperationalTickets([ticket], {
+    ...emptyOperationalFilters(), ticketConditions: rules, search: "prima azione",
+  }), [ticket]);
+  const manual = { ...ticket, next_action: "Azione utente", next_action_category: "test" as const };
+  assert.deepEqual(filterOperationalTickets([manual], {
+    ...emptyOperationalFilters(), nextActionRules: [], search: "azione utente",
+  }), [manual]);
+  assert.equal(filterOperationalTickets([manual], {
+    ...emptyOperationalFilters(), ticketConditions: rules, search: "azione utente",
+  }).length, 0);
+  assert.equal(filterOperationalTickets([manual], {
+    ...emptyOperationalFilters(), ticketConditions: rules, search: "prima azione",
+  }).length, 1);
+});
+
+test("next action rules combine card membership, conditions and ticket fields in priority order", () => {
+  const ticket = { ...makeMonitoredTicket(1), next_action: null, servicenow_status: "Attivo", distributor: "SOGEI" };
+  const config: Pick<OperationalConfiguration, "dashboardCards" | "ticketConditions" | "nextActionRules"> = {
+    dashboardCards: [{
+      id: "sogei", label: "SOGEI", base: "open", color: "auto", match: "all",
+      rules: [{ field: "distributor", operator: "equals", value: "SOGEI" }],
+    }],
+    ticketConditions: [
+      { ...EMPTY_TICKET_CONDITION, id: "general", label: "Generale", status: "Attivo" },
+      { ...EMPTY_TICKET_CONDITION, id: "active", label: "Attivo", status: "Attivo" },
+    ],
+    nextActionRules: [
+      { id: "test", text: "Avviare il collaudo", match: "all", rules: [
+        { field: "card", value: "sogei" },
+        { field: "condition", value: "active" },
+        { field: "number", operator: "equals", value: ticket.number },
+      ] },
+      { id: "follow", text: "Sollecitare il distributore", match: "any", rules: [
+        { field: "card", value: "deleted" }, { field: "condition", value: "active" },
+      ] },
+    ],
+  };
+  assert.equal(getNextAction(ticket, config).text, "Avviare il collaudo");
+  assert.equal(getNextAction({ ...ticket, distributor: "Altro" }, config).text, "Sollecitare il distributore");
+  assert.equal(getNextAction({ ...ticket, number: "ALTRO" }, config).text, "Sollecitare il distributore");
+  assert.equal(getNextAction(ticket, { ...config, nextActionRules: [...config.nextActionRules!].reverse() }).text,
+    "Sollecitare il distributore");
+});
 
 test("the operational queue loads attention and complete ticket lists", async () => {
   const requests: string[] = [];
@@ -39,7 +121,7 @@ test("the operational queue loads attention and complete ticket lists", async ()
   }
 });
 
-test("server-supported filters and the local demo operator are sent to attention API", async () => {
+test("only mine skips the legacy assignee filter on the attention API", async () => {
   const requests: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
@@ -58,7 +140,7 @@ test("server-supported filters and the local demo operator are sent to attention
     const attentionUrl = requests.find((url) => url.includes("/tickets/attention"));
     assert.ok(attentionUrl);
     const params = new URL(attentionUrl, "http://localhost").searchParams;
-    assert.equal(params.get("l2_assignee"), DEMO_OPERATOR);
+    assert.equal(params.get("l2_assignee"), null);
     assert.equal(params.get("l2_monitoring_status"), "awaiting_l2_verification");
     assert.equal(params.get("severity"), "S2");
     assert.equal(params.get("monitoring_flag"), "waiting_l2_verification");
@@ -80,41 +162,56 @@ test("attention API errors reject instead of presenting a successful empty queue
   }
 });
 
-test("grouping gives urgent conditions precedence and places each ticket in exactly one section", () => {
-  const urgent = makeMonitoredTicket(1, { sla_at_risk: true, waiting_l2_verification: true }, 50);
-  const verification = makeMonitoredTicket(2, { retest_due_today: true }, 20);
-  const monitor = makeMonitoredTicket(3, { waiting_l3: true, action_missing: true }, 15);
-  const plan = makeMonitoredTicket(4, { planning_incomplete: true }, 10);
-  const regular = makeMonitoredTicket(5);
-  assert.equal(getQueueSection(urgent), "urgent");
-  assert.equal(getQueueSection(verification), "verify");
-  assert.equal(getQueueSection(monitor), "monitor");
-  assert.equal(getQueueSection(plan), "plan");
-  assert.equal(getQueueSection(regular), "regular");
-  const groups = groupOperationalTickets([urgent, verification, monitor, plan, regular]);
-  assert.equal(groups.urgent.length, 1);
-  assert.equal(groups.verify.length, 1);
-  assert.equal(groups.monitor.length, 1);
-  assert.equal(groups.plan.length, 1);
-  assert.equal(groups.regular.length, 1);
-  assert.equal(Object.values(groups).flat().length, 5);
+test("condition groups use the ServiceNow state and its duration instead of inactivity", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const inactive = { ...makeMonitoredTicket(1, { inactive_ticket: true }), servicenow_status: "Attivo" };
+  const old = { ...inactive, id: 2, servicenow_status: "Attesa Distributore", servicenow_status_since: "2026-12-15T12:00:00Z" };
+  const recent = { ...old, id: 3, servicenow_status_since: "2026-12-16T10:00:00Z" };
+  const tickets = [inactive, old, recent];
+  const groups = groupTicketsByCondition(tickets, [MONITOR_TICKET_CONDITION], now);
+  assert.deepEqual(groups.get("DA MONITORARE"), [old]);
+  assert.deepEqual(groups.get("Senza condizione"), [inactive, recent]);
+  assert.deepEqual(groupTicketsByCondition(tickets, [], now).get("Senza condizione"), tickets);
 });
 
-test("all-queue and section lists sort by internal operational score descending", () => {
+test("the queue sorts by internal operational score descending", () => {
   const low = makeMonitoredTicket(1, { action_missing: true }, 10);
   const high = makeMonitoredTicket(2, { sla_breached: true }, 90);
   const middle = makeMonitoredTicket(3, { waiting_l3: true }, 40);
-  assert.deepEqual(sortByOperationalAttention([low, high, middle]).map((item) => item.id), [2, 3, 1]);
-  assert.deepEqual(groupOperationalTickets([low, high]).urgent.map((item) => item.id), [2]);
+  assert.deepEqual(sortQueueTickets([low, high, middle]).map((item) => item.id), [2, 3, 1]);
+});
+
+test("queue sorting breaks priority ties by check date and ticket number", () => {
+  const urgent = { ...makeMonitoredTicket(1, { sla_at_risk: true }, 50), next_check_at: null, severity: "Low" };
+  const later = { ...makeMonitoredTicket(2, { sla_at_risk: true }, 10), next_check_at: "2026-12-17T10:00:00Z", severity: "High" };
+  const first = { ...later, id: 3, number: "INC1003", next_check_at: "2026-12-16T10:00:00Z" };
+  const tied = { ...first, id: 4, number: "INC1004" };
+  const tickets = [tied, later, first, urgent];
+  assert.deepEqual(sortQueueTickets(tickets).map(({ id }) => id), [1, 3, 4, 2]);
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "severity", direction: "asc" }, undefined, 0).map(({ id }) => id), [1, 2, 3, 4]);
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "severity", direction: "desc" }, undefined, 0).map(({ id }) => id), [2, 3, 4, 1]);
+});
+
+test("queue columns sort ticket numbers naturally and keep missing dates at the bottom", () => {
+  const first = { ...makeMonitoredTicket(1), number: "INC2", servicenow_status: "Attivo", servicenow_updated_at: "15/12/2026 10:00" };
+  const second = { ...makeMonitoredTicket(2), number: "INC10", servicenow_status: "Attesa Utente", servicenow_updated_at: "2026-12-16 08:00:00" };
+  const missing = { ...makeMonitoredTicket(3), number: "INC11", servicenow_updated_at: null };
+  const tickets = [missing, second, first];
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "number", direction: "asc" }, undefined, now), [first, second, missing]);
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "servicenow_updated_at", direction: "asc" }, undefined, now), [first, second, missing]);
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "servicenow_updated_at", direction: "desc" }, undefined, now), [second, first, missing]);
+  assert.deepEqual(sortQueueByColumn(tickets, { column: "condition", direction: "asc" }, [], now), [second, first, missing]);
 });
 
 test("filters cover assignee, status, severity, monitoring flag, module, text and only mine", () => {
-  const mine = makeMonitoredTicket(1, { verification_failed: true }, 40);
+  const operatorName = "Agostino Di Meglio";
+  const mine = { ...makeMonitoredTicket(1, { verification_failed: true }, 40), app_assigned_to: operatorName };
   const other = { ...makeMonitoredTicket(2, { verification_failed: true }, 40), l2_assignee: "Altra persona" };
   const closed = { ...makeMonitoredTicket(3), l2_monitoring_status: "closed" as const };
   const filters: OperationalFilters = {
     ...emptyOperationalFilters(),
-    l2Assignee: DEMO_OPERATOR,
+    l2Assignee: operatorName,
     l2Status: "awaiting_l2_verification",
     severity: "S2",
     monitoringFlag: "verification_failed" as const,
@@ -122,7 +219,11 @@ test("filters cover assignee, status, severity, monitoring flag, module, text an
     search: "flusso",
   };
   assert.deepEqual(filterOperationalTickets([mine, other], filters).map((ticket) => ticket.id), [1]);
-  assert.deepEqual(filterOperationalTickets([mine, other], { ...emptyOperationalFilters(), onlyMine: true }).map((ticket) => ticket.id), [1]);
+  const fromServiceNow = { ...other, id: 4, servicenow_assigned_to: "  AGOSTINO  DI MEGLIO " };
+  const legacyOnly = { ...mine, id: 5, app_assigned_to: "" };
+  assert.deepEqual(filterOperationalTickets([mine, other, fromServiceNow, legacyOnly], {
+    ...emptyOperationalFilters(), onlyMine: true, operatorName,
+  }).map((ticket) => ticket.id), [1, 4]);
   assert.deepEqual(filterOperationalTickets([mine, other, closed], emptyOperationalFilters()).map((ticket) => ticket.id), [1, 2]);
   assert.deepEqual(filterOperationalTickets([mine, other, closed], emptyOperationalFilters(), true).map((ticket) => ticket.id), [1, 2, 3]);
   assert.deepEqual(filterOperationalTickets([mine, other], { ...filters, search: "missing" }), []);
@@ -363,33 +464,27 @@ test("ticket condition uses the requested L1 group and assigned-to rules", () =>
   assert.equal(getTicketCondition(completedL3), "CHIUSO");
 });
 
-test("next action follows the flow even when a manual action is already stored", () => {
-  const development = {
+test("the ready-to-test condition requires Contratti CI and a verified Resolved TCS state", () => {
+  const ready = {
     ...makeMonitoredTicket(1),
-    assignment_group: "ASSISTENZA NOVA L1 ADS",
-    servicenow_assigned_to: "",
     servicenow_status: "Attivo",
-    l2_monitoring_status: "new" as const,
-    next_action: "Azione manuale precedente",
+    distributor: "Teleconsys Spa",
+    contracts_ci: "CI SOGEI 123",
+    tcs_state: "Resolved",
   };
-  const waitingUser = { ...development, servicenow_status: "Attesa Utente" };
-  const sogeiRelease = {
-    ...development,
-    servicenow_status: "Attesa Distributore",
-    internal_group: "SOGEI ADS",
-    l2_monitoring_status: "new" as const,
-  };
-  const validation = {
-    ...development,
-    servicenow_status: "Resolved",
-    l2_monitoring_status: "awaiting_l2_verification" as const,
-  };
+  assert.equal(getTicketCondition(ready), "DA TESTARE");
+  assert.equal(getTicketCondition({ ...ready, contracts_ci: " " }), "IN RILASCIO TCS");
+  assert.equal(getTicketCondition({ ...ready, tcs_state: "Closed" }), "IN RILASCIO TCS");
+  assert.equal(getTicketCondition({ ...ready, tcs_state_sync_failed: 1 }), "IN RILASCIO TCS");
+  assert.equal(getTicketCondition({ ...ready, servicenow_status: "Completato" }), "CHIUSO");
+});
 
-  assert.match(getFlowNextAction(development), /test del bug in sviluppo/);
-  assert.doesNotMatch(getFlowNextAction(development), /Azione manuale precedente/);
-  assert.match(getFlowNextAction(waitingUser), /informazioni dell’utente/);
-  assert.match(getFlowNextAction(sogeiRelease), /rilascio in validazione\/produzione/);
-  assert.match(getFlowNextAction(validation), /testare il bug in validazione/i);
+test("tickets without a configured or manual action show the empty state", () => {
+  for (const servicenow_status of ["Attivo", "Attesa Utente", "Attesa Distributore", "Chiuso"]) {
+    assert.deepEqual(getNextAction({ ...makeMonitoredTicket(1), servicenow_status, next_action: "  " }), {
+      text: "Nessuna prossima azione impostata", source: null, category: null,
+    });
+  }
 });
 
 test("severity distribution counts tickets by their displayed severity", () => {

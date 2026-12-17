@@ -9,8 +9,8 @@ import {
   TicketDetailView,
   TicketHistoryPage,
   TicketList,
-  WorkflowPage,
 } from "./App";
+import { WorkflowPage } from "./WorkflowPage";
 import {
   emptyOperationalFilters,
   toggleAssignedGroupSelection,
@@ -36,14 +36,13 @@ test("operator login page is presented before accessing the application", () => 
 function dashboardProps(overrides: Partial<Parameters<typeof Dashboard>[0]> = {}): Parameters<typeof Dashboard>[0] {
   return {
     error: "",
-    attentionTickets: [makeMonitoredTicket(1, { waiting_l2_verification: true }, 20)],
     allTickets: [makeMonitoredTicket(1, { waiting_l2_verification: true }, 20)],
     loading: false,
-    lastUpdatedAt: "2026-11-11T12:00:00.000Z",
     filters: emptyOperationalFilters(),
-    view: "grouped",
+    view: "condition",
     includeCompletedTickets: false,
-    onRefresh: noop,
+    includeMevTickets: false,
+    onSearch: noop,
     onToggleAssignedGroup: noop,
     onFilterServiceNowStatusCategory: noop,
     onToggleDistributor: noop,
@@ -53,14 +52,14 @@ function dashboardProps(overrides: Partial<Parameters<typeof Dashboard>[0]> = {}
     onResetFilters: noop,
     onView: noop,
     onOpen: noop,
-    onAllTickets: noop,
     onIncludeCompletedTickets: noop,
+    onIncludeMevTickets: noop,
     ...overrides,
   };
 }
 
 function completedStatusCount(markup: string): number {
-  const match = markup.match(/<button type="button" class="service-status-card service-status-completed"[^>]*>[\s\S]*?<strong>(\d+)<\/strong>/);
+  const match = markup.match(/Completati <span aria-hidden="true">· (\d+)<\/span>/);
   assert.ok(match);
   return Number(match[1]);
 }
@@ -71,39 +70,42 @@ test("dashboard renders backend KPI labels, DEMO warning and attention reasons",
   assert.doesNotMatch(html, /<h2 id="severity-heading">Severità<\/h2>|Distribuzione dei ticket per severità/);
   assert.doesNotMatch(html, /Stati ServiceNow|A colpo d’occhio|Indicatori di presidio/);
   assert.doesNotMatch(html, /Flusso operativo L2|verifica finale L2/);
-  for (const group of ["L1", "L2", "L3"]) assert.match(html, new RegExp(`<strong>${group}</strong>`));
+  for (const group of ["L1", "L2", "L3"]) assert.match(html, new RegExp(`>${group} · \\d+<`));
   assert.match(html, /ASSISTENZA NOVA L1 ADS/);
   assert.match(html, /ASSISTENZA NOVA L2 ADS/);
   assert.match(html, /NOVA L3 ADS/);
-  assert.match(html, /DA LAVORARE/);
+  assert.match(html, />Tutti gli aperti</);
   assert.match(html, /IN ATTESA INFORMAZIONI DALL&#x27;UTENTE/);
   assert.match(html, /IN ATTESA CHE IL DISTRIBUTORE FACCIA UN&#x27;AZIONE/);
-  assert.match(html, /TICKET CHIUSO/);
-  assert.match(html, /Prossima azione/);
-  assert.match(html, /<span class="servicenow-status">Resolved<\/span>/);
+  assert.doesNotMatch(html, /service-status-card service-status-completed/);
+  assert.match(html, /aria-label="Data apertura"/);
+  assert.match(html, /aria-label="Data ultima modifica"/);
   assert.match(html, /servicenow-status ticket-condition-badge">Resolved/);
   assert.match(html, /servicenow-status ticket-condition-badge">/);
   assert.doesNotMatch(html, /ticket-card-condition/);
   assert.doesNotMatch(html, /Richiede attenzione perché:/);
   assert.doesNotMatch(html, /Priorità operativa interna/);
-  assert.doesNotMatch(html, /Tempo nello stato|Ultima attività/);
-  assert.match(html, />Raggruppata</);
+  assert.doesNotMatch(html, /Tempo nello stato/);
+  assert.match(html, /Nascondi anteprima/);
+  assert.doesNotMatch(html, />Ordina per</);
+  assert.match(html, /aria-label="Severity"/);
+  assert.match(html, /Raggruppa per/);
   assert.match(html, /aria-pressed="true"/);
 });
 
-test("operational ticket cards show only localized ServiceNow urgency instead of severity or priority", () => {
+test("grouped queue rows use the same compact layout as ungrouped rows", () => {
   const ticket = {
     ...makeMonitoredTicket(1),
     urgency: "4 - Low",
     priority: "1 - Critical",
   };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
-    attentionTickets: [ticket],
     allTickets: [ticket],
   })));
 
-  assert.match(html, /<span class="priority priority-4">4 - Bassa<\/span>/);
-  assert.doesNotMatch(html, /Severity S2|1 - Critical/);
+  assert.match(html, /class="workboard-row"/);
+  assert.match(html, /class="workboard-row-condition"/);
+  assert.doesNotMatch(html, /class="operational-ticket"|4 - Bassa|1 - Critical/);
 });
 
 test("Ticket NOVA list shows the extracted SOGEI ID column", () => {
@@ -136,24 +138,50 @@ test("dashboard counts ServiceNow statuses with the completed-ticket toggle", ()
   ];
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: statuses,
-    attentionTickets: [],
   })));
 
-  for (const [key, count] of [
-    ["active", 1],
-    ["waiting_user", 1],
-    ["waiting_distributor", 1],
-    ["completed", 0],
-  ] as const) {
-    assert.match(html, new RegExp(`<button type="button" class="service-status-card service-status-${key}"[^>]*>[\\s\\S]*?<strong>${count}<\\/strong>`));
-  }
+  assert.doesNotMatch(html, /service-status-card service-status-active/);
+  assert.match(html, /aria-pressed="false">Attesa Utente · 1<\/button>/);
+  assert.match(html, /aria-pressed="false">Attesa Distributore · 1<\/button>/);
   const includedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: statuses,
-    attentionTickets: [],
     includeCompletedTickets: true,
   })));
-  assert.equal(completedStatusCount(html), 0);
+  assert.doesNotMatch(html, /service-status-card service-status-completed/);
+  assert.doesNotMatch(includedHtml, /service-status-card service-status-completed/);
+  assert.equal(completedStatusCount(html), 2);
   assert.equal(completedStatusCount(includedHtml), 2);
+});
+
+test("the full queue retains waiting tickets and shares the legacy badge and filter rules", () => {
+  const waiting = {
+    ...makeMonitoredTicket(1, { action_overdue: true }, 50),
+    servicenow_status: "Awaiting Vendor",
+    severity: " ",
+  };
+  const active = { ...makeMonitoredTicket(2), servicenow_status: "In Progress" };
+  const dashboard = dashboardProps({ allTickets: [active, waiting], view: "all" });
+  const render = (overrides: Partial<Parameters<typeof Dashboard>[0]> = {}) =>
+    renderToStaticMarkup(createElement(Dashboard, { ...dashboard, ...overrides }));
+
+  const html = render();
+  assert.match(html, /2 risultati/);
+  assert.match(html, /metric-open"[^>]*><strong>2<\/strong>/);
+  assert.match(html, /metric-overdue"[^>]*><strong>2<\/strong>/);
+  assert.match(html, /class="workboard-date workboard-opened-at">[^<]+/);
+  assert.match(html, /class="workboard-date workboard-updated-at">—<\/span>/);
+  assert.match(html, /<dt>Stato<\/dt><dd><span[^>]*>Attesa Distributore<\/span>/);
+  assert.match(html, /Ritentare il flusso/);
+  assert.ok(html.indexOf(waiting.number) < html.indexOf(active.number));
+
+  const filtered = render({ filters: { ...emptyOperationalFilters(), severity: "Non specificata" } });
+  assert.match(filtered, /Filtra per severità Non specificata: 1 ticket/);
+  assert.match(filtered, /metric-open"[^>]*><strong>1<\/strong>/);
+  assert.match(filtered, /1 risultato/);
+  assert.doesNotMatch(filtered, /INC1002/);
+
+  const grouped = render({ view: "condition", filters: { ...emptyOperationalFilters(), search: active.number } });
+  assert.match(grouped, /1 risultato/);
 });
 
 test("severity cards exclude completed tickets unless the include toggle is enabled", () => {
@@ -162,19 +190,47 @@ test("severity cards exclude completed tickets unless the include toggle is enab
   const tickets = [open, closed];
   const excludedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: tickets,
-    attentionTickets: [open],
   })));
   const includedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: tickets,
-    attentionTickets: [open],
     includeCompletedTickets: true,
   })));
 
-  assert.match(excludedHtml, /role="switch" aria-label="Includi ticket completati nei conteggi del quadro operativo"/);
+  assert.match(excludedHtml, /<input type="checkbox"\/>Completati/);
+  assert.match(includedHtml, /<input type="checkbox" checked=""\/>Completati/);
   assert.doesNotMatch(excludedHtml, /aria-label="Filtra per severità High: 1 ticket"/);
   assert.match(includedHtml, /aria-label="Filtra per severità High: 1 ticket"/);
-  assert.equal(completedStatusCount(excludedHtml), 0);
+  assert.doesNotMatch(excludedHtml, /service-status-card service-status-completed/);
   assert.equal(completedStatusCount(includedHtml), 1);
+  const noCompletedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
+    allTickets: [open],
+    includeCompletedTickets: true,
+  })));
+  assert.doesNotMatch(noCompletedHtml, /service-status-card service-status-completed/);
+});
+
+test("a card can include completed and MEV tickets independently of the ordinary queue", () => {
+  const allTickets = [
+    { ...makeMonitoredTicket(1), number: "INC-OPEN" },
+    { ...makeMonitoredTicket(2), number: "INC-CLOSED", servicenow_status: "Chiuso", l2_monitoring_status: "closed" as const },
+    { ...makeMonitoredTicket(3), number: "INC-MEV", assignment_group: "NOVA MEV ADS" },
+    { ...makeMonitoredTicket(4), number: "INC-MEV-2", assignment_group: "NOVA MEV ADS" },
+    { ...makeMonitoredTicket(5), number: "INC-MEV-CLOSED", assignment_group: "NOVA MEV ADS", servicenow_status: "Chiuso", l2_monitoring_status: "closed" as const },
+  ];
+  const card = { id: "opened", base: "all", color: "auto", match: "all", rules: [] } as const;
+  const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
+    allTickets,
+    cards: [
+      { ...card, rules: [], label: "Aperti oggi", includeMevAndCompleted: true },
+      { ...card, rules: [], id: "mev", label: "Con MEV", includeMev: true },
+      { ...card, rules: [], id: "closed", label: "Con completati", base: "open", includeMevAndCompleted: true, includeMev: false },
+    ],
+  })));
+  assert.match(html, /<strong>5<\/strong><span>Aperti oggi<\/span>/);
+  assert.match(html, /<strong>3<\/strong><span>Con MEV<\/span>/);
+  assert.match(html, /<strong>2<\/strong><span>Con completati<\/span>/);
+  assert.match(html, /1 risultato/);
+  assert.doesNotMatch(html, /INC-CLOSED|INC-MEV/);
 });
 
 test("the completed-status card shows closed tickets in the queue when the toggle is enabled", () => {
@@ -186,12 +242,10 @@ test("the completed-status card shows closed tickets in the queue when the toggl
   const filters = { ...emptyOperationalFilters(), serviceNowStatusCategory: "completed" as const };
   const excludedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [completed],
-    attentionTickets: [],
     filters,
   })));
   const includedHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [completed],
-    attentionTickets: [],
     filters,
     includeCompletedTickets: true,
   })));
@@ -200,7 +254,7 @@ test("the completed-status card shows closed tickets in the queue when the toggl
   assert.match(includedHtml, /INC-CLOSED-001/);
 });
 
-test("waiting-distributor cards highlight the SOGEI ID and open its configured URL in a new tab", () => {
+test("grouped queue rows show the SOGEI ID beside the ticket number", () => {
   const waiting = {
     ...makeMonitoredTicket(1),
     servicenow_status: "Attesa Distributore",
@@ -213,19 +267,19 @@ test("waiting-distributor cards highlight the SOGEI ID and open its configured U
   };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [waiting, active],
-    attentionTickets: [waiting, active],
     sogeiTicketUrlBase: "https://sogei.example/ticket",
   })));
 
-  assert.match(html, /<span class="ticket-sogei-id"><b>ID SOGEI<\/b><a href="https:\/\/sogei\.example\/ticket\/0098765" target="_blank" rel="noopener noreferrer">0098765<\/a><\/span>/);
-  assert.equal((html.match(/<b>ID SOGEI<\/b>/g) ?? []).length, 2);
+  assert.equal((html.match(/<\/strong> \(0098765\)/g) ?? []).length, 2);
 });
 
 test("flow is available as a dedicated reference page", () => {
   const html = renderToStaticMarkup(createElement(WorkflowPage));
   assert.match(html, /<h1>Flusso operativo<\/h1>/);
-  assert.match(html, /1 · L2 — test in sviluppo/);
-  assert.match(html, /4 · L2 — verifica finale/);
+  assert.match(html, /Team L2 — Test in sviluppo \(CALM\)/);
+  assert.match(html, /Team L3 — Package e rilascio in collaudo/);
+  assert.match(html, /SOGEI — Rilascio in validazione e produzione/);
+  assert.match(html, /Team L2 — Verifica in validazione/);
   assert.match(html, /CLOSED su DevOps TCS dopo il test in sviluppo/);
 });
 
@@ -234,43 +288,41 @@ test("dashboard status and severity badges expose active filter state", () => {
   const waiting = { ...makeMonitoredTicket(2), servicenow_status: "Attesa Utente", severity: "Medium" };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [active, waiting],
-    attentionTickets: [active, waiting],
-    filters: { ...emptyOperationalFilters(), serviceNowStatusCategory: "active", severity: "High" },
+    filters: { ...emptyOperationalFilters(), serviceNowStatusCategory: "waiting_user", severity: "High" },
   })));
-  assert.match(html, /service-status-card service-status-active selected"[^>]*aria-pressed="true"/);
-  assert.match(html, /service-status-card service-status-waiting_user"[^>]*aria-pressed="false"/);
-  assert.match(html, /service-status-card severity-status-card severity-status-0 selected"[^>]*aria-pressed="true"/);
-  assert.match(html, /service-status-card severity-status-card severity-status-1"[^>]*aria-pressed="false"/);
-  assert.match(html, /aria-label="Filtra per severità High: 1 ticket"/);
+  assert.match(html, /dashboard-value-badge"[^>]*aria-pressed="true">Attesa Utente · 0/);
+  assert.match(html, /aria-pressed="true" aria-label="Filtra per severità High: 0 ticket"/);
+  assert.match(html, /aria-pressed="false" aria-label="Filtra per severità Medium: 1 ticket"/);
+  assert.match(html, /aria-label="Rimuovi Attesa Utente">Attesa Utente ×<\/button>/);
   assert.doesNotMatch(html, /severity-meter/);
 });
 
-test("advanced filter block is removed and controls move into the dashboard header", () => {
+test("queue scope and personal filter are available outside the detailed filters panel", () => {
   const ticket = { ...makeMonitoredTicket(1), servicenow_status: "In Progress", severity: "High" };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [ticket],
-    attentionTickets: [ticket],
+    view: "all",
   })));
 
   assert.doesNotMatch(html, /Filtri avanzati|Ricerca libera|Severity ServiceNow/);
-  assert.match(html, /aria-label="Solo le mie attività"/);
-  const completedIndex = html.indexOf("Includi ticket completati");
-  const onlyMineIndex = html.indexOf("Solo le mie attività");
-  const resetIndex = html.indexOf("Azzera filtri");
-  const refreshIndex = html.indexOf("Aggiorna dati");
-  assert.ok(completedIndex < onlyMineIndex);
-  assert.ok(onlyMineIndex < resetIndex);
-  assert.ok(resetIndex < refreshIndex);
+  assert.match(html, /aria-label="Tutti gli aperti" aria-pressed="true"/);
+  const completedIndex = html.indexOf("Includi nella coda");
+  const onlyMineIndex = html.indexOf("Le mie attività");
+  const waitingIndex = html.indexOf('aria-label="Stato ServiceNow"');
+  assert.doesNotMatch(html, /Azzera filtri/);
+  assert.ok(onlyMineIndex < completedIndex);
+  assert.ok(completedIndex < waitingIndex);
+  assert.doesNotMatch(html, /Apri elenco ticket|Aggiorna dati/);
 });
 
-test("assigned group filters render as selectable cards before ServiceNow status cards", () => {
+test("assigned group filters are visible in the quick filters as exclusive buttons", () => {
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     filters: { ...emptyOperationalFilters(), assignedGroups: ["L1"] },
   })));
 
-  assert.ok(html.indexOf('aria-label="Filtri per gruppi assegnatari"') < html.indexOf('aria-label="Filtri per stato ServiceNow"'));
-  assert.match(html, /service-status-card assigned-group-card selected" aria-pressed="true">[\s\S]*?<strong>L1<\/strong><span>ASSISTENZA NOVA L1 ADS/);
-  assert.match(html, /service-status-card assigned-group-card" aria-pressed="false">[\s\S]*?<strong>L2<\/strong><span>ASSISTENZA NOVA L2 ADS/);
+  assert.match(html, /workboard-quick-filters[\s\S]*aria-label="Filtri per gruppi assegnatari"/);
+  assert.match(html, /dashboard-value-badge"[^>]*aria-pressed="true">L1 ·/);
+  assert.match(html, /dashboard-value-badge"[^>]*aria-pressed="false">L2 ·/);
 });
 
 test("L3 and waiting-distributor cards reveal selectable value badges", () => {
@@ -291,7 +343,6 @@ test("L3 and waiting-distributor cards reveal selectable value badges", () => {
   };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [l3Ticket, waitingSogei, waitingCapgemini],
-    attentionTickets: [l3Ticket, waitingSogei, waitingCapgemini],
     filters: {
       ...emptyOperationalFilters(),
       assignedGroups: ["L3"],
@@ -334,7 +385,6 @@ test("condition badges color assignment states and let completed ServiceNow stat
   const tcsRelease = { ...unassigned, id: 6, distributor: "TELECONSYS Spa" };
   const html = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     allTickets: [unassigned, inProgress, completed, sogeiRelease, completedSogei, tcsRelease],
-    attentionTickets: [unassigned, inProgress, completed, sogeiRelease, completedSogei, tcsRelease],
     includeCompletedTickets: true,
   })));
 
@@ -348,27 +398,24 @@ test("condition badges color assignment states and let completed ServiceNow stat
 test("dashboard exposes loading, API error and understandable empty states", () => {
   const loadingHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     loading: true,
-    attentionTickets: [],
     allTickets: [],
   })));
   assert.match(loadingHtml, /Caricamento delle attività/);
 
   const emptyHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
-    attentionTickets: [],
     allTickets: [],
   })));
   assert.match(emptyHtml, /Nessun ticket corrisponde ai filtri selezionati/);
 
   const errorHtml = renderToStaticMarkup(createElement(Dashboard, dashboardProps({
     error: "Impossibile aggiornare la dashboard. API non raggiungibile",
-    attentionTickets: [],
     allTickets: [],
   })));
   assert.match(errorHtml, /role="alert"/);
   assert.match(errorHtml, /API non raggiungibile/);
 });
 
-test("ticket detail clearly separates ServiceNow and L2 statuses and labels SLA as DEMO", () => {
+test("ticket detail clearly separates ServiceNow and L2 statuses without a simulated SLA", () => {
   const ticket = {
     ...makeMonitoredTicket(4612, { waiting_l2_verification: true }, 140),
     events: [],
@@ -378,15 +425,14 @@ test("ticket detail clearly separates ServiceNow and L2 statuses and labels SLA 
     ticket,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
   assert.match(html, /STATO SERVICENOW/);
-  assert.match(html, /STATO OPERATIVO L2/);
+  assert.match(html, /STATO OPERATIVO NOVA/);
   assert.match(html, /Resolved/);
   assert.match(html, /In attesa verifica L2/);
   assert.match(html, /Monitoraggio/);
   assert.match(html, /Cosa succede adesso\?/);
-  assert.match(html, /SLA DEMO/);
+  assert.doesNotMatch(html, /SLA DEMO/);
   assert.match(html, /Verifica L2 richiesta/);
   assert.match(html, /Priorità operativa interna/);
   assert.doesNotMatch(html, /Azioni workflow L2|transition-button/);
@@ -396,7 +442,6 @@ test("ticket detail clearly separates ServiceNow and L2 statuses and labels SLA 
     modal: true,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
   assert.match(modalHtml, /id="ticket-detail-title"/);
   assert.doesNotMatch(modalHtml, /class="back-link"|Tutti i ticket/);
@@ -413,15 +458,15 @@ test("ticket detail omits the removed L2 intake badge but keeps the operational 
     ticket,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
 
   assert.doesNotMatch(html, /L2 · Da prendere in carico/);
-  assert.match(html, /STATO OPERATIVO L2<\/span><strong class="status status-new">Da prendere in carico/);
+  assert.match(html, /STATO OPERATIVO NOVA<\/span><strong class="status status-new">Da prendere in carico/);
 });
 
-test("configuration page exposes L2 rules, explains scoring, and keeps DEMO SLAs read-only", () => {
+test("configuration page exposes L2 rules, operational priority and ServiceNow SLA settings", () => {
   const configuration = {
+    dashboardCards: [],
     sogeiTicketUrlBase: "https://sogei.example/ticket",
     groupCardFilters: {
       L1: { assignment_group: "Assistenza Nova L1 ADS", internal_group: "", distributor: "" },
@@ -459,12 +504,6 @@ test("configuration page exposes L2 rules, explains scoring, and keeps DEMO SLAs
     configuration,
     savedConfiguration: configuration,
     history: [],
-    slaDemo: {
-      mode: "DEMO",
-      timezone: "Europe/Rome",
-      riskThresholdPercent: 80,
-      targetHours: { Critical: 4, High: 8, Medium: 24, Low: 72 },
-    },
     loading: false,
     saving: false,
     onChange: noop,
@@ -495,15 +534,11 @@ test("configuration page exposes L2 rules, explains scoring, and keeps DEMO SLAs
   assert.match(html, /non rappresentano SLA contrattuali/);
   assert.match(html, /Priorità operativa interna/);
   assert.match(html, /Non modifica la priorità o la severity ufficiale/);
-  assert.match(html, /SLA a rischio/);
   assert.match(html, /Azione scaduta/);
   assert.match(html, /Attesa L3/);
-  assert.match(html, /\+30/);
-  assert.match(html, /\+20/);
-  assert.match(html, />80</);
-  assert.match(html, /SLA nell&#x27;MVP|SLA nell'MVP/);
-  assert.match(html, /SLA DEMO - NON CONTRATTUALE/);
-  assert.match(html, /non sono modificabili da questa pagina/);
+  assert.match(html, /SLA dagli import ServiceNow/);
+  assert.match(html, /Ordinamento SLA/);
+  assert.doesNotMatch(html, /SLA DEMO/);
 });
 
 test("ticket detail keeps operational inputs central and puts summaries in the right rail", () => {
@@ -516,25 +551,22 @@ test("ticket detail keeps operational inputs central and puts summaries in the r
     ticket,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
 
   assert.match(html, /class="detail-layout"/);
   assert.match(html, /class="detail-main"/);
   assert.match(html, /class="detail-aside"/);
-  assert.match(html, /C · PROSSIMO PASSO OPERATIVO/);
-  assert.match(html, /E · VERIFICA DELLA SOLUZIONE/);
+  assert.match(html, /Nota per il prossimo passo/);
+  assert.doesNotMatch(html, /Verifica della soluzione/);
   assert.match(html, /Monitoraggio/);
   assert.match(html, /Cosa succede adesso\?/);
   assert.match(html, /Priorità operativa interna/);
-  assert.match(html, /SLA DEMO consumato/);
   const mainColumn = html.split('<aside class="detail-aside">')[0];
   const rightColumn = html.split('<aside class="detail-aside">')[1];
-  assert.ok(mainColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY") > mainColumn.indexOf("Verifica della soluzione"));
-  assert.doesNotMatch(rightColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
-  assert.match(html, /50%/);
+  assert.ok(mainColumn.indexOf("<summary>Timeline") > mainColumn.indexOf("Nota per il prossimo passo"));
+  assert.doesNotMatch(rightColumn, /<summary>Timeline/);
   assert.match(html, /140/);
-  assert.match(html, /SLA DEMO/);
+  assert.doesNotMatch(html, /SLA DEMO/);
   assert.match(html, /Verifica L2 richiesta/);
   assert.match(html, /Ritentare il flusso/);
   assert.match(html, /Agostino Di Meglio/);
@@ -544,25 +576,27 @@ test("ticket detail keeps operational inputs central and puts summaries in the r
   assert.doesNotMatch(centralColumn, /next-step-guide|verification-guide|workflow-scenarios/);
   assert.doesNotMatch(centralColumn, /Esempio informativo|Esempi di prossimo passo|checklist/i);
 
-  for (const name of ["next_action", "next_action_owner", "next_check_at"]) {
+  for (const name of ["next_action", "next_action_owner"]) {
     assert.match(html, new RegExp(`name="${name}"`));
   }
-  for (const name of ["verification_type", "verified_at", "environment", "executor", "notes", "evidence", "user_confirmed"]) {
-    assert.match(html, new RegExp(`name="${name}"`));
-  }
-  assert.match(html, />Registra KO</);
-  assert.match(html, />Registra OK</);
-  assert.match(html, /value="KO">Registra KO/);
-  assert.match(html, /value="OK">Registra OK/);
+  assert.match(html, />Salva</);
+  assert.doesNotMatch(mainColumn, /name="next_check_at"|name="verified_at"|Registra KO|Registra OK/);
   assert.match(html, /La chiusura è disponibile solo dopo una verifica L2 documentata con esito OK/);
 });
 
 test("imported ServiceNow tickets expose a login-gated Azure DevOps creation action", () => {
+  const event = { ticket_id: 8021, from_l2_monitoring_status: null, to_l2_monitoring_status: null };
   const ticket = {
     ...makeMonitoredTicket(8021),
     source: "servicenow" as const,
     ado_id: null,
-    events: [],
+    servicenow_journal: "2026-11-11 10:00 - Operatore (Note di lavoro)\nControllo ServiceNow",
+    events: [
+      { ...event, id: -1, event_type: "servicenow_field_changed", source: "servicenow" as const,
+        field_name: "internal_group", description: "NOVA L3 ADS → SOGEI ADS", actor: "Import XLSX", created_at: "2026-11-10T12:00:00Z" },
+      { ...event, id: 1, event_type: "next_action", source: "application" as const,
+        description: "Verificare il rilascio", actor: "Operatore", created_at: "2026-11-12T12:00:00Z" },
+    ],
     verifications: [],
   };
   const html = renderToStaticMarkup(createElement(TicketDetailView, {
@@ -574,11 +608,14 @@ test("imported ServiceNow tickets expose a login-gated Azure DevOps creation act
     onDevOpsLogout: async () => {},
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
   assert.match(html, /Crea work item DevOps|Accedi e crea/);
   assert.match(html, /autoComplete="username"|autocomplete="username"/);
   assert.match(html, /type="password"/);
+  assert.equal((html.match(/<summary>Timeline/g) ?? []).length, 1);
+  assert.match(html, /timeline-source-servicenow">ServiceNow</);
+  assert.match(html, /timeline-source-application">Applicativo</);
+  assert.match(html, /NOVA L3 ADS → SOGEI ADS[\s\S]*Controllo ServiceNow[\s\S]*Verificare il rilascio/);
 });
 
 test("ticket detail summarizes missing next-step values with clear fallbacks", () => {
@@ -595,9 +632,8 @@ test("ticket detail summarizes missing next-step values with clear fallbacks", (
     ticket,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
-  assert.match(html, /Non definito/);
+  assert.match(html, /Nessuna prossima azione impostata/);
   assert.match(html, /Non assegnato/);
   assert.match(html, /Non pianificato/);
   assert.match(html, /Nessuna attenzione attiva/);
@@ -636,16 +672,15 @@ test("closed history page renders search, quick ranges, readable closed summarie
   assert.match(html, /Ultimi 30 giorni/);
   assert.match(html, /Ultimi 90 giorni/);
   assert.match(html, /Intervallo personalizzato/);
-  assert.match(html, /Azzera filtri/);
+  assert.doesNotMatch(html, /Azzera filtri/);
   assert.match(html, /1 risultato/);
-  assert.match(html, /operational-ticket ticket-regular history-ticket-card/);
-  assert.match(html, /ticket-card-head/);
-  assert.match(html, /ticket-card-main history-ticket-main/);
-  assert.match(html, /TICKET CHIUSO/);
-  assert.match(html, /Severity S2/);
+  assert.match(html, /workboard-table workboard-table-with-closure/);
+  assert.match(html, /workboard-row/);
+  assert.match(html, /ticket-condition-closed">CHIUSO/);
+  assert.match(html, /workboard-severity">S2/);
   assert.match(html, /Data chiusura/);
-  assert.match(html, /Esito ultima verifica/);
-  assert.match(html, /NOVA-2041/);
+  assert.match(html, /workboard-closed-at">05/);
+  assert.doesNotMatch(html, /<select|Esito ultima verifica|workboard-preview/);
 
   const empty = renderToStaticMarkup(createElement(TicketHistoryPage, {
     tickets: [],
@@ -656,7 +691,7 @@ test("closed history page renders search, quick ranges, readable closed summarie
   assert.match(empty, /Non ci sono ticket chiusi nello storico/);
 });
 
-test("closed ticket detail is read-only and shows every verification in chronological order", () => {
+test("closed ticket detail is read-only and retains its timeline", () => {
   const ticket = {
     ...makeMonitoredTicket(2041),
     l2_monitoring_status: "closed" as const,
@@ -717,23 +752,16 @@ test("closed ticket detail is read-only and shows every verification in chronolo
     ticket,
     onBack: noop,
     onSaveNextAction: noop,
-    onVerification: noop,
   }));
   assert.match(html, /TICKET CHIUSO/);
   assert.match(html, /05\/11\/26/);
   assert.match(html, /scompare|sola lettura/i);
   assert.match(html, /Monitoraggio finale/);
-  assert.match(html, /Situazione L2 alla chiusura/);
-  assert.match(html, /Verifica #1/);
-  assert.match(html, /Verifica #2/);
-  assert.match(html, /Verifica #3/);
-  assert.ok(html.indexOf("Verifica #1") < html.indexOf("Verifica #2"));
-  assert.ok(html.indexOf("Verifica #2") < html.indexOf("Verifica #3"));
-  assert.ok(html.indexOf("Problema ancora presente") < html.indexOf("Soluzione verificata."));
+  assert.match(html, /Situazione operativa alla chiusura/);
   assert.match(html, /Chiusura dopo esito positivo/);
   const mainColumn = html.split('<aside class="detail-aside">')[0];
   const rightColumn = html.split('<aside class="detail-aside">')[1];
-  assert.ok(mainColumn.indexOf("F · TRACCIABILITÀ APPEND-ONLY") > mainColumn.indexOf("Verifiche registrate"));
-  assert.doesNotMatch(rightColumn, /F · TRACCIABILITÀ APPEND-ONLY/);
+  assert.ok(mainColumn.indexOf("<summary>Timeline") > mainColumn.indexOf("Nota per il prossimo passo"));
+  assert.doesNotMatch(rightColumn, /<summary>Timeline/);
   assert.doesNotMatch(html, /Salva pianificazione|Registra KO|Registra OK|name="next_action"|name="verified_at"/);
 });

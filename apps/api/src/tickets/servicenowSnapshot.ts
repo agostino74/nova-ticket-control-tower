@@ -23,11 +23,24 @@ export function getServiceNowQueueSnapshot(db: Database.Database): ServiceNowSna
     SELECT imported_at, record_count FROM servicenow_snapshot_state WHERE id = 1
   `).get() as { imported_at: string | null; record_count: number };
   const records = db.prepare(`
-    SELECT sys_id, number, title, description, opened_at, priority, urgency, state, requester,
-      assignment_group, internal_group, distributor, assigned_to, contracts_ci
+    SELECT sys_id, number, title, description, opened_at, servicenow_updated_at, servicenow_journal, priority, urgency, state, requester,
+      assignment_group, internal_group, distributor, assigned_to, contracts_ci, tag
     FROM servicenow_queue_snapshot ORDER BY opened_at DESC, number
-  `).all() as ServiceNowRequestSnapshot[];
-  return { imported_at: state.imported_at, record_count: state.record_count, records };
+  `).all() as Array<Omit<ServiceNowRequestSnapshot, "servicenow_updated_at" | "servicenow_journal" | "tag"> & {
+    servicenow_updated_at: string | null;
+    servicenow_journal: string | null;
+    tag: string | null;
+  }>;
+  return {
+    imported_at: state.imported_at,
+    record_count: state.record_count,
+    records: records.map(({ servicenow_updated_at, servicenow_journal, tag, ...record }) => ({
+      ...record,
+      ...(servicenow_updated_at ? { servicenow_updated_at } : {}),
+      ...(servicenow_journal ? { servicenow_journal } : {}),
+      ...(tag === null ? {} : { tag }),
+    })),
+  };
 }
 
 export function getServiceNowImportHistory(
@@ -85,8 +98,8 @@ function persistSnapshot(
   fileVersion?: ServiceNowXlsxFileVersion,
 ): void {
   const previousRecords = db.prepare(`
-    SELECT sys_id, number, title, description, opened_at, priority, urgency, state, requester,
-      assignment_group, internal_group, distributor, assigned_to, contracts_ci
+    SELECT sys_id, number, title, description, opened_at, servicenow_updated_at, priority, urgency, state, requester,
+      assignment_group, internal_group, distributor, assigned_to, contracts_ci, tag
     FROM servicenow_queue_snapshot
   `).all() as ServiceNowRequestSnapshot[];
   const previousById = new Map(previousRecords.map((record) => [record.sys_id, record]));
@@ -98,6 +111,7 @@ function persistSnapshot(
     "title",
     "description",
     "opened_at",
+    "servicenow_updated_at",
     "priority",
     "urgency",
     "state",
@@ -107,6 +121,7 @@ function persistSnapshot(
     "distributor",
     "assigned_to",
     "contracts_ci",
+    "tag",
   ];
   for (const record of records) {
     const previous = previousById.get(record.sys_id);
@@ -124,15 +139,18 @@ function persistSnapshot(
     }
     let ticketChanged = false;
     for (const field of fields) {
-      if (previous[field] === record[field]) continue;
+      if (field === "tag" && record.tag === undefined) continue;
+      const oldValue = previous[field] ?? null;
+      const newValue = record[field] ?? null;
+      if (oldValue === newValue) continue;
       ticketChanged = true;
       detectedChanges.push({
         sys_id: record.sys_id,
         number: record.number,
         change_type: "updated",
         field_name: field,
-        old_value: previous[field],
-        new_value: record[field],
+        old_value: oldValue,
+        new_value: newValue,
       });
     }
     if (ticketChanged) changedCount += 1;
@@ -152,14 +170,17 @@ function persistSnapshot(
   db.prepare("DELETE FROM servicenow_queue_snapshot").run();
   const insert = db.prepare(`
     INSERT INTO servicenow_queue_snapshot (
-      sys_id, number, title, description, opened_at, priority, state, requester,
-      urgency, assignment_group, internal_group, distributor, assigned_to, contracts_ci
+      sys_id, number, title, description, opened_at, servicenow_updated_at, servicenow_journal, priority, state, requester,
+      urgency, assignment_group, internal_group, distributor, assigned_to, contracts_ci, tag
     ) VALUES (
-      @sys_id, @number, @title, @description, @opened_at, @priority, @state, @requester,
-      @urgency, @assignment_group, @internal_group, @distributor, @assigned_to, @contracts_ci
+      @sys_id, @number, @title, @description, @opened_at, @servicenow_updated_at, @servicenow_journal, @priority, @state, @requester,
+      @urgency, @assignment_group, @internal_group, @distributor, @assigned_to, @contracts_ci, @tag
     )
   `);
-  for (const record of records) insert.run(record);
+  for (const record of records) insert.run({
+    ...record, servicenow_updated_at: record.servicenow_updated_at ?? null, servicenow_journal: record.servicenow_journal ?? null,
+    tag: record.tag ?? previousById.get(record.sys_id)?.tag ?? null,
+  });
   db.prepare(`
     UPDATE servicenow_snapshot_state
     SET imported_at = ?, record_count = ?, source_file_name = ?, source_file_modified_at = ?
@@ -192,7 +213,7 @@ function getSeverity(priority: string): string {
   return severities[priority] ?? "Non specificata";
 }
 
-function getOperationalServiceNowState(state: string): { servicenowStatus: string; monitoringStatus: "new" | "closed" } {
+export function getOperationalServiceNowState(state: string): { servicenowStatus: string; monitoringStatus: "new" | "closed" } {
   const normalized = state
     .trim()
     .normalize("NFD")
@@ -231,13 +252,13 @@ export function replaceServiceNowOperationalData(
         sys_id, number, title, description, site, nova_module, function_name, reporter,
         assignment_group, internal_group, distributor, contracts_ci, l3_group, opened_at, category, subcategory,
         environment, impact, urgency, priority, severity, l2_assignee, sla_due_at,
-        servicenow_status, servicenow_assigned_to, l2_monitoring_status, status_since, last_activity_at,
-        created_at, updated_at, source
+        servicenow_status, servicenow_status_since, servicenow_updated_at, servicenow_journal, servicenow_assigned_to, l2_monitoring_status, status_since, last_activity_at,
+        created_at, updated_at, source, tag
       ) VALUES (
         @sys_id, @number, @title, @description, '', '', '', @requester,
         @assignment_group, @internal_group, @distributor, @contracts_ci, @internal_group, @opened_at, '', '',
-        '', '', @urgency, @priority, @severity, @assigned_to, @imported_at,
-        @state, @assigned_to, @l2_monitoring_status, @imported_at, @imported_at, @imported_at, @imported_at, 'servicenow'
+        '', '', @urgency, @priority, @severity, @assigned_to, '',
+        @state, @imported_at, @servicenow_updated_at, @servicenow_journal, @assigned_to, @l2_monitoring_status, @imported_at, @imported_at, @imported_at, @imported_at, 'servicenow', @tag
       )
       ON CONFLICT(sys_id) DO UPDATE SET
         number = excluded.number,
@@ -255,6 +276,14 @@ export function replaceServiceNowOperationalData(
         severity = excluded.severity,
         l2_assignee = CASE WHEN excluded.l2_assignee != '' THEN excluded.l2_assignee ELSE tickets.l2_assignee END,
         servicenow_status = excluded.servicenow_status,
+        servicenow_updated_at = COALESCE(excluded.servicenow_updated_at, tickets.servicenow_updated_at),
+        servicenow_journal = COALESCE(excluded.servicenow_journal, tickets.servicenow_journal),
+        tag = COALESCE(excluded.tag, tickets.tag),
+        servicenow_status_since = CASE
+          WHEN @was_imported = 0 OR lower(trim(tickets.servicenow_status)) != lower(trim(excluded.servicenow_status))
+            THEN excluded.servicenow_status_since
+          ELSE COALESCE(tickets.servicenow_status_since, excluded.servicenow_status_since)
+        END,
         servicenow_assigned_to = excluded.servicenow_assigned_to,
         l2_monitoring_status = CASE
           WHEN excluded.l2_monitoring_status = 'closed' THEN 'closed'
@@ -301,6 +330,10 @@ export function replaceServiceNowOperationalData(
         priority,
         severity: getSeverity(priority),
         imported_at: importedAt,
+        was_imported: Number(activeImports.has(record.sys_id)),
+        servicenow_updated_at: record.servicenow_updated_at ?? null,
+        servicenow_journal: record.servicenow_journal ?? null,
+        tag: record.tag ?? null,
       });
       const ticketId = existing?.id ?? Number(result.lastInsertRowid);
       if (!activeImports.has(record.sys_id)) {
