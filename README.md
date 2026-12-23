@@ -124,7 +124,7 @@ Configurare queste variabili nell'ambiente del processo API e riavviarlo:
 - `AZURE_DEVOPS_PAT`: PAT del progetto TCS, con i permessi per leggere, creare e aggiornare i work item.
 - `AZURE_DEVOPS_SOGEI_PAT`: PAT del progetto SOGEI, con i permessi per leggere e creare i work item.
 
-La pagina **Impostazioni** salva i parametri del work item (URL del progetto, tipo, mappatura dei campi, tag e severity). Questi valori vengono usati quando si crea l'item, ma non configurano né verificano il PAT: l'autenticazione DevOps usa `AZURE_DEVOPS_PAT` fornito al backend. Il PAT non va inserito nelle Impostazioni, nel repository o nel browser.
+La pagina **Impostazioni → Integrazioni** salva i parametri del work item (URL del progetto, tipo, mappatura dei campi, tag e severity). L’autenticazione usa il PAT fornito al backend per ciascun progetto. Conserva i PAT nelle variabili d’ambiente del backend.
 
 Per un avvio locale da PowerShell, impostare il PAT nel terminale da cui verrà avviata l'app (il valore non viene mostrato durante l'inserimento):
 
@@ -135,7 +135,12 @@ if ([string]::IsNullOrWhiteSpace($env:AZURE_DEVOPS_PAT)) { "PAT mancante" } else
 npm run dev
 ```
 
-Imposta il PAT SOGEI nello stesso modo, usando `AZURE_DEVOPS_SOGEI_PAT`. Se l'app è già in esecuzione, fermala con `Ctrl+C` e riavviala da un terminale che abbia ricevuto entrambe le variabili. Prima dell'invio, configura in Impostazioni un URL HTTPS per ciascun progetto, ad esempio `https://dev.azure.com/organizzazione/progetto`.
+Imposta il PAT SOGEI nello stesso modo, usando `AZURE_DEVOPS_SOGEI_PAT`. Se l'app è già in esecuzione, fermala con `Ctrl+C` e riavviala da un terminale che abbia ricevuto entrambe le variabili.
+
+> **Importante.** Dopo aver impostato i PAT come variabili d’ambiente del backend, completa la configurazione nel backoffice dell’applicativo. Apri **Impostazioni → Integrazioni**, compila i campi **URL del progetto Azure DevOps SOGEI** e **URL del progetto Azure DevOps TCS** con i valori qui sotto e salva la configurazione.
+>
+> - **SOGEI:** `https://dev.azure.com/ExtraMEF1Collection/NOVA/`
+> - **TCS:** `https://teleconsystfs.visualstudio.com/Ads_Nova/`
 
 **Modello richiesto per la distribuzione multi-operatore:** ogni operatore dovrà accedere con la propria identità aziendale e associare il proprio PAT Azure DevOps. Questa funzionalità, incluso l'SSO, verrà implementata prima della messa online tramite VPN, dopo aver definito l'indirizzo pubblico dell'applicativo.
 
