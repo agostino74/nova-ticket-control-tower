@@ -325,11 +325,38 @@ test("queue scopes are exclusive and waiting filters combine with personal work"
     await preview.getByRole("button", { name: "Apri dettaglio TEST-SCOPE-2" }).waitFor();
     await page.getByRole("button", { name: "Nascondi anteprima", exact: true }).click();
     assert.equal(await preview.count(), 0);
+    const columnHeaders = page.locator(".workboard-columns");
+    for (const label of ["Stato", "Prossima azione", "Gestione", "TAG", "ID SOGEI"]) {
+      await columnHeaders.getByText(label, { exact: true }).waitFor();
+    }
+    assert.deepEqual(await columnHeaders.locator(":scope > *").allTextContents().then((labels) => labels.slice(4, 7)),
+      ["Stato↕", "Condizione↕", "Prossima azione↕"]);
+    assert.equal(await row(2).locator(".workboard-row-status").textContent(), "Attesa Distributore");
+    await row(2).locator(".workboard-reopenings").getByText("2 riaperture", { exact: false }).waitFor();
+    assert.equal(await row(2).locator(".workboard-row-next-action").textContent(), "Testare il ticket attivo");
+    assert.equal(await row(2).locator(".workboard-row-management").textContent(), "Distributore");
+    assert.equal(await row(2).locator(".workboard-row-tags").textContent(), "Non in garanzia");
+    assert.equal(await row(2).locator(".workboard-row-sogei").textContent(), "180786");
+    await grouping.selectOption("all");
+    const ticketNumbers = () => page.locator(".workboard-row .workboard-ticket-number > strong").allTextContents();
+    for (const label of ["Stato", "Prossima azione", "Gestione", "TAG", "ID SOGEI", "Data ultima modifica"]) {
+      await columnHeaders.getByRole("button", { name: label, exact: true }).click();
+      const ascending = columnHeaders.getByRole("button", { name: `${label}, ordine crescente`, exact: true });
+      if (label === "Stato") assert.deepEqual(await ticketNumbers(), ["TEST-SCOPE-2", "TEST-SCOPE-1", "TEST-SCOPE-0"]);
+      if (label === "Data ultima modifica") assert.deepEqual(await ticketNumbers(), ["TEST-SCOPE-2", "TEST-SCOPE-0", "TEST-SCOPE-1"]);
+      await ascending.click();
+      await columnHeaders.getByRole("button", { name: `${label}, ordine decrescente`, exact: true }).waitFor();
+      if (label === "Stato") assert.deepEqual(await ticketNumbers(), ["TEST-SCOPE-0", "TEST-SCOPE-1", "TEST-SCOPE-2"]);
+      if (label === "Data ultima modifica") assert.deepEqual(await ticketNumbers(), ["TEST-SCOPE-0", "TEST-SCOPE-2", "TEST-SCOPE-1"]);
+    }
     await row(2).click();
     await page.getByRole("dialog").waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Mostra anteprima", exact: true }).click();
+    assert.equal(await columnHeaders.getByText("Stato", { exact: true }).count(), 0);
+    assert.equal(await columnHeaders.getByText("Prossima azione", { exact: true }).count(), 0);
+    assert.equal(await columnHeaders.getByText("ID SOGEI", { exact: true }).count(), 0);
     await preview.getByRole("button", { name: "Apri dettaglio TEST-SCOPE-2" }).waitFor();
     await grouping.selectOption("all");
     assert.equal(await page.locator(".workboard-row").count(), 3);
@@ -447,14 +474,25 @@ test("settings persist dashboard cards, condition badges, and queue filter rules
     await signIn(page);
     await page.getByRole("button", { name: "Impostazioni" }).click();
     const settings = page.getByRole("region", { name: "Card", exact: true });
+    const settingsNavigation = page.getByRole("navigation", { name: "Sezioni delle impostazioni" });
+    await page.locator(".topbar-session").getByText("Operatore L2", { exact: false }).waitFor();
+    await settingsNavigation.getByRole("button", { name: "Dati utente", exact: true }).click();
+    const userData = page.getByRole("region", { name: "Dati utente", exact: true });
+    await userData.getByText("Operatore L2", { exact: true }).waitFor();
+    await userData.getByText(testOperatorEnv.CONTROL_TOWER_OPERATOR_NAME!, { exact: true }).waitFor();
+    await userData.getByText(testOperatorEnv.CONTROL_TOWER_USERNAME!, { exact: true }).waitFor();
+    await settingsNavigation.getByRole("button", { name: "Card", exact: true }).click();
     const retest = settings.getByRole("group", { name: "Retest oggi", exact: true });
     await retest.getByLabel("Colore").selectOption("green");
+    await retest.getByLabel("Sfondo").selectOption("blue");
     await retest.getByLabel("Dimensione").selectOption("medium");
     const work = settings.getByRole("group", { name: "Da lavorare", exact: true });
+    await work.getByLabel("Sfondo").selectOption("green");
     assert.ok(await work.getByRole("checkbox", { name: "Includi MEV", exact: true }).isVisible());
     assert.ok(await work.getByRole("checkbox", { name: "Includi completati", exact: true }).isVisible());
-    assert.equal(await work.locator("legend .settings-card-type").textContent(), "Coda");
-    assert.equal(await retest.locator("legend .settings-card-type").textContent(), "Riepilogo");
+    const allOpen = settings.getByRole("group", { name: "Tutti gli aperti", exact: true });
+    await allOpen.getByLabel("Riga").selectOption("1");
+    await allOpen.getByRole("button", { name: "Sposta su", exact: true }).click();
     await work.getByLabel("Dimensione").selectOption("large");
     await work.getByLabel("Riga").selectOption("3");
     await work.getByRole("button", { name: "Rimuovi criterio" }).last().click();
@@ -491,11 +529,37 @@ test("settings persist dashboard cards, condition badges, and queue filter rules
     assert.equal(await serviceNowStatus.inputValue(), "Attesa Distributore");
     assert.deepEqual(await monitor.getByRole("combobox", { name: "Confronto", exact: true }).first()
       .locator("option").allTextContents(), ["Qualsiasi", "Vuoto", "Valore specifico"]);
+    await monitor.getByRole("button", { name: "Aggiungi criterio", exact: true }).click();
+    const newConditionColumn = monitor.getByRole("combobox", { name: "Colonna", exact: true }).last();
+    const conditionColumns = await newConditionColumn.evaluate((select: HTMLSelectElement) =>
+      Array.from(select.options, (option) => option.text));
+    assert.ok(conditionColumns.includes("TAG"), JSON.stringify(conditionColumns));
+    await monitor.getByRole("button", { name: "Rimuovi criterio", exact: true }).last().click();
     await conditions.getByRole("group", { name: "IN RILASCIO TCS", exact: true })
       .getByLabel("Testo del badge").fill("IN CONSEGNA TCS");
+    const navigationLabels = await navigation.getByRole("button").allTextContents();
+    assert.match(navigationLabels[1], /^Gestione/);
+    assert.match(navigationLabels[2], /^Condizioni/);
+    await navigation.getByRole("button", { name: "Gestione", exact: true }).click();
+    const management = page.getByRole("region", { name: "Gestione", exact: true });
+    await management.getByRole("button", { name: "Aggiungi gruppo", exact: true }).click();
+    const newGroup = management.getByRole("group", { name: "Nuovo gruppo", exact: true });
+    const managementColumns = newGroup.getByRole("combobox", { name: "Colonna", exact: true });
+    assert.deepEqual(await managementColumns.locator("option").allTextContents(), ["Gruppo assegnatario", "Gruppo interno", "Distributore"]);
+    await managementColumns.selectOption("distributor");
+    await newGroup.getByLabel("Valore", { exact: true }).fill("SOGEI");
+    await newGroup.getByRole("button", { name: "Aggiungi criterio", exact: true }).click();
+    await managementColumns.last().selectOption("internal_group");
+    await newGroup.getByRole("combobox", { name: "Operatore", exact: true }).last().selectOption("empty");
+    assert.equal(await newGroup.getByLabel("Valore", { exact: true }).count(), 1);
+    await newGroup.getByLabel("Nome del gruppo", { exact: true }).fill("Sogei");
     await navigation.getByRole("button", { name: "Prossime azioni", exact: true }).click();
     const actions = page.getByRole("region", { name: "Prossime azioni", exact: true });
     await actions.getByRole("button", { name: "Aggiungi prossima azione" }).click();
+    assert.deepEqual(conditionColumns,
+      (await actions.getByRole("combobox", { name: "Colonna", exact: true }).first()
+        .evaluate((select: HTMLSelectElement) => Array.from(select.options, (option) => option.text)))
+        .filter((label) => label !== "Condizione"));
     await actions.getByRole("combobox", { name: "Condizioni", exact: true }).selectOption({ label: "IN CONSEGNA TCS" });
     await actions.getByLabel("Prossima azione automatica").fill("Confermare la consegna con TCS.");
     const category = actions.getByRole("combobox", { name: "Categoria", exact: true });
@@ -513,6 +577,32 @@ test("settings persist dashboard cards, condition badges, and queue filter rules
     await page.reload();
     const metric = page.getByRole("button", { name: /^1 Retest oggi$/ });
     await metric.waitFor();
+    assert.equal(await metric.evaluate((card) => getComputedStyle(card).backgroundColor), "rgb(232, 240, 252)");
+    assert.equal(await page.getByRole("button", { name: "In evidenza", exact: true })
+      .getAttribute("data-background"), "yellow");
+    await page.getByRole("button", { name: "Nascondi anteprima", exact: true }).click();
+    const ticketRows = page.locator(".workboard-row");
+    assert.equal(await ticketRows.filter({ hasText: "TEST-CARD-0" })
+      .evaluate((row) => getComputedStyle(row).backgroundColor), "rgb(232, 240, 252)");
+    assert.equal(await ticketRows.filter({ hasText: "TEST-CARD-1" })
+      .evaluate((row) => getComputedStyle(row).backgroundColor), "rgb(231, 245, 235)");
+    assert.equal(await ticketRows.filter({ hasText: "TEST-CARD-2" }).getAttribute("data-background"), null);
+    await page.getByRole("button", { name: "Mostra anteprima", exact: true }).click();
+    await page.getByRole("button", { name: "Filtri", exact: true }).click();
+    const sogeiGroup = page.getByRole("group", { name: "Gestione", exact: true }).getByRole("button", { name: "Sogei · 1", exact: true });
+    await sogeiGroup.click();
+    assert.deepEqual(await page.locator(".workboard-row .workboard-identity strong").allTextContents(), ["TEST-CARD-1"]);
+    await sogeiGroup.click();
+    await page.getByRole("button", { name: "Filtri", exact: true }).click();
+    const grouping = page.getByRole("combobox", { name: "Raggruppa per", exact: true });
+    await grouping.selectOption("management");
+    const sogeiSection = page.getByRole("region", { name: "Sogei", exact: true });
+    await sogeiSection.locator("summary").click();
+    assert.deepEqual(await sogeiSection.locator(".workboard-row .workboard-identity strong").allTextContents(), ["TEST-CARD-1"]);
+    await grouping.selectOption("all");
+    const firstRowLabels = await page.locator(".workboard-summary-metrics").first().locator("button > span").allTextContents();
+    assert.ok(firstRowLabels.includes("Tutti gli aperti") && firstRowLabels.includes("Ticket aperti"));
+    assert.ok(firstRowLabels.indexOf("Tutti gli aperti") < firstRowLabels.indexOf("Ticket aperti"));
     assert.equal(await metric.getAttribute("data-color"), "green");
     assert.equal(await metric.getAttribute("data-size"), "medium");
     assert.equal(await metric.locator("strong").evaluate((count) => getComputedStyle(count).color), "rgb(24, 118, 74)");
@@ -529,7 +619,7 @@ test("settings persist dashboard cards, condition badges, and queue filter rules
     await page.locator(".workboard-preview").getByText("Sollecitare", { exact: true }).waitFor();
     const serviceNow = page.locator(".workboard-preview").getByRole("region", { name: "ServiceNow", exact: true });
     assert.deepEqual(await serviceNow.locator("dt").allTextContents(),
-      ["Stato", "Gruppo Assegnatario", "Gruppo Interno", "Distributore", "Assegnato a", "TAG"]);
+      ["Stato", "Gruppo Assegnatario", "Gruppo Interno", "Distributore", "Assegnato a", "Contratti CI", "TAG"]);
     assert.equal(await serviceNow.locator("dd").nth(2).textContent(), "--");
     assert.equal(await serviceNow.locator("dt").filter({ hasText: /^Distributore$/ })
       .locator("xpath=following-sibling::dd").textContent(), "TELECONSYS Spa");
@@ -713,7 +803,8 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
 
     await page.getByRole("button", { name: "Flusso operativo", exact: true }).click();
     await page.getByRole("heading", { name: "Team L2 — Verifica in validazione" }).waitFor();
-    assert.equal(await page.locator(".workflow-phase").count(), 4);
+    assert.equal(await page.locator(".workflow-phase").count(), 9);
+    await page.getByRole("heading", { name: "10 · KO in validazione" }).waitFor();
     await page.setViewportSize({ width: 768, height: 1024 });
     assert.ok(await page.locator(".main-area").evaluate((main) => main.scrollWidth <= main.clientWidth));
 
@@ -728,7 +819,7 @@ test("dashboard and ticket detail fit supported desktop and tablet viewports", a
     ]) {
       await page.setViewportSize(viewport);
       if (viewport.width === 768) {
-        for (const section of ["Condizioni", "Filtri L1, L2 e L3", "Monitoraggio", "Integrazioni", "Cronologia"]) {
+        for (const section of ["Condizioni", "Gestione", "Monitoraggio", "Integrazioni", "Cronologia"]) {
           const item = settingsNav.getByRole("button", { name: section, exact: true });
           await item.click();
           assert.equal(await item.getAttribute("aria-current"), "true");
@@ -746,6 +837,12 @@ test("closed history supports diagnosis, read-only detail, full timeline, and su
   assert.ok(browser);
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   try {
+    await page.route("**/api/tickets/history", async (route) => {
+      const response = await route.fetch();
+      const tickets = await response.json() as Array<{ number: string }>;
+      await route.fulfill({ json: tickets.map((ticket) =>
+        ticket.number === "INC-DEMO-CLOSED-003" ? { ...ticket, reopenings: 2 } : ticket) });
+    });
     await signIn(page);
     await page.getByRole("button", { name: "Storico", exact: true }).click();
     await page.getByRole("heading", { name: "Storico ticket chiusi" }).waitFor();
@@ -765,7 +862,9 @@ test("closed history supports diagnosis, read-only detail, full timeline, and su
     await page.getByRole("searchbox", { name: "Ricerca testuale" }).fill("");
     await page.getByRole("button", { name: "Intervallo personalizzato" }).click();
     await page.getByLabel("Chiuso dal").fill("2000-01-01");
-    await page.getByRole("button", { name: "Apri dettaglio INC-DEMO-CLOSED-003" }).click();
+    const closedRow = page.getByRole("button", { name: "Apri dettaglio INC-DEMO-CLOSED-003" });
+    await closedRow.getByText("2 riaperture", { exact: false }).waitFor();
+    await closedRow.click();
     await page.locator(".closed-ticket-banner").getByText("TICKET CHIUSO", { exact: true }).waitFor();
     await page.getByRole("heading", { name: "Monitoraggio finale" }).waitFor();
 
@@ -888,7 +987,27 @@ test("the DevOps result stays open and closing a linked result updates the ticke
     assert.equal(await savePlanning.isVisible(), false);
     await compactDetail.getByText("Gestione operativa", { exact: true }).click();
     await savePlanning.waitFor();
+    const headerCoversScrollport = await compactDetail.locator(".ticket-modal-content").evaluate((content) => {
+      const previousScroll = content.scrollTop;
+      content.scrollTop = content.scrollHeight;
+      const header = content.querySelector(".compact-ticket-header")!;
+      const bounds = header.getBoundingClientRect();
+      const scrollport = content.getBoundingClientRect();
+      const coversScrollport = content.scrollTop > 0
+        && Math.abs(bounds.top - scrollport.top) < 1
+        && Math.abs(bounds.left - scrollport.left) < 1
+        && Math.abs(bounds.width - content.clientWidth) < 1;
+      content.scrollTop = previousScroll;
+      return coversScrollport;
+    });
+    assert.ok(headerCoversScrollport);
     await compactDetail.getByText("Gestione operativa", { exact: true }).click();
+    const images = compactDetail.getByLabel("Aggiungi immagini da ServiceNow");
+    await images.setInputFiles({
+      name: "schermata.png", mimeType: "image/png",
+      buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==", "base64"),
+    });
+    await compactDetail.getByText("schermata.png", { exact: false }).first().waitFor();
     await page.getByRole("button", { name: "Crea BUG su TCS e SOGEI" }).click();
     const failed = page.getByRole("dialog", { name: "Operazione Azure DevOps incompleta" });
     await failed.getByText("SOGEI: errore temporaneo").waitFor();

@@ -26,7 +26,7 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.deepEqual(initial.groupCardFilters, defaults.groupCardFilters);
   assert.deepEqual(initial.azureDevOps, defaults.azureDevOps);
   assert.equal(initial.updatedAt, null);
-  const legacyConfig = { thresholds: defaults.thresholds, attentionScoreWeights: defaults.attentionScoreWeights };
+  const legacyConfig = { thresholds: defaults.thresholds };
   db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
     .run(JSON.stringify(legacyConfig));
   assert.equal(getOperationalConfiguration(db).sogeiTicketUrlBase, "");
@@ -89,7 +89,6 @@ test("operational configuration persists, validates, audits changes, and resets 
       L2: { assignment_group: "", internal_group: "", distributor: "CAPGEMINI" },
     },
     thresholds: { ...defaults.thresholds, inactiveAfterHours: 36 },
-    attentionScoreWeights: { ...defaults.attentionScoreWeights, waiting_l3: 27 },
   };
   assert.throws(() => saveOperationalConfiguration(db, {
     ...changed,
@@ -102,10 +101,6 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.throws(() => saveOperationalConfiguration(db, {
     ...changed,
     thresholds: { ...changed.thresholds, inactiveAfterHours: Number.NaN },
-  }), ZodError);
-  assert.throws(() => saveOperationalConfiguration(db, {
-    ...changed,
-    attentionScoreWeights: { ...changed.attentionScoreWeights, waiting_l3: 1001 },
   }), ZodError);
   assert.throws(() => saveOperationalConfiguration(db, {
     ...changed,
@@ -154,7 +149,6 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.deepEqual(saved.dashboardCards, changed.dashboardCards);
   assert.deepEqual(saved.ticketConditions, changed.ticketConditions);
   assert.deepEqual(saved.azureDevOps, changed.azureDevOps);
-  assert.equal(saved.attentionScoreWeights.waiting_l3, 27);
   assert.ok(saved.updatedAt);
 
   const [event] = getOperationalConfigurationHistory(db);
@@ -168,7 +162,29 @@ test("operational configuration persists, validates, audits changes, and resets 
   assert.deepEqual(reset.groupCardFilters, defaults.groupCardFilters);
   assert.deepEqual(reset.dashboardCards, defaults.dashboardCards);
   assert.deepEqual(reset.azureDevOps, defaults.azureDevOps);
-  assert.deepEqual(reset.attentionScoreWeights, defaults.attentionScoreWeights);
   assert.equal(getOperationalConfigurationHistory(db).length, 2);
   db.close();
+});
+
+test("operational configuration history tolerates removed demo SLA weights", () => {
+  const db = openDatabase(path.join(tempDirectory, "history-legacy-sla.db"));
+  try {
+    const defaults = getDefaultOperationalConfiguration();
+    const legacy = {
+      ...defaults,
+      attentionScoreWeights: { sla_at_risk: 40, sla_breached: 80 },
+    };
+    const old = JSON.stringify(legacy);
+    db.prepare(`
+      INSERT INTO configuration_events (config_key, previous_value, new_value, actor, created_at)
+      VALUES ('l2_operational', ?, ?, 'test', '2026-12-23T12:00:00.000Z')
+    `).run(old, old);
+
+    const [event] = getOperationalConfigurationHistory(db);
+    assert.equal("attentionScoreWeights" in event.previousConfiguration, false);
+    assert.equal("attentionScoreWeights" in event.newConfiguration, false);
+    assert.equal(JSON.parse(old).attentionScoreWeights.sla_breached, 80);
+  } finally {
+    db.close();
+  }
 });

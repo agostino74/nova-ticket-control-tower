@@ -1,10 +1,12 @@
 import { useId } from "react";
 import {
-  EMPTY_TICKET_CONDITION, getTicketConditionCriteria, MAX_DASHBOARD_CARD_RULES,
+  EMPTY_TICKET_CONDITION, getTicketConditionCriteria, isSharedConditionCriterion, MAX_DASHBOARD_CARD_RULES,
   MAX_TICKET_CONDITIONS, STATUS_LABELS, TICKET_STATUSES,
   type TicketConditionCriterion, type TicketConditionCriterionWithValue, type TicketStatus,
   type TicketConditionRule,
+  type LegacyTicketConditionCriterion, type DashboardCardConfiguration, type DashboardCardRule,
 } from "@nova/shared";
+import { CriterionColumnOptions, CriterionEditor } from "./DashboardCardSettings";
 
 const criterionLabels = {
   status: "Stato ServiceNow",
@@ -17,9 +19,9 @@ const criterionLabels = {
   l2Status: "Stato monitoraggio L2",
   minHoursInStatus: "Ore minime nello stato ServiceNow",
   minHoursInL2Status: "Ore minime nello stato L2",
-} satisfies Record<TicketConditionCriterion["field"], string>;
+} satisfies Record<LegacyTicketConditionCriterion["field"], string>;
 
-function newCriterion(field: TicketConditionCriterion["field"]): TicketConditionCriterionWithValue {
+function newCriterion(field: LegacyTicketConditionCriterion["field"]): TicketConditionCriterionWithValue {
   switch (field) {
     case "assignedTo":
     case "contractsCi": return { field, value: "not_empty" };
@@ -64,10 +66,14 @@ function CriterionValue({ criterion, onChange }: {
   }
 }
 
-export function TicketConditionSettings({ rules, onChange }: {
+const defaultCriterion: DashboardCardRule = { field: "servicenow_status", operator: "equals", value: "" };
+
+export function TicketConditionSettings({ rules, cards, onChange }: {
   rules: TicketConditionRule[];
+  cards: DashboardCardConfiguration[];
   onChange: (update: (current: TicketConditionRule[]) => TicketConditionRule[]) => void;
 }) {
+  const references = { card: cards.map(({ id, label }) => ({ id, label: label.trim() || "Nuova card" })) };
   const moveRule = (id: string, offset: -1 | 1) => onChange((current) => {
     const index = current.findIndex((rule) => rule.id === id);
     const destination = index + offset;
@@ -115,19 +121,30 @@ export function TicketConditionSettings({ rules, onChange }: {
                 </label>
               </div>
               {criteria.map((criterion, position) => {
-                const { field } = criterion;
-                const checksPresence = field === "assignedTo" || field === "contractsCi";
                 const updateCriterion = (updated: TicketConditionCriterion) => updateRule((item) => ({
                   ...item, criteria: getTicketConditionCriteria(item).map((entry, index) => index === position ? updated : entry),
                 }));
+                const removeCriterion = () => updateRule((item) => ({
+                  ...item, criteria: getTicketConditionCriteria(item).filter((_, index) => index !== position),
+                }));
+                if (isSharedConditionCriterion(criterion)) return (
+                  <CriterionEditor key={position} criterion={criterion} references={references} allowReferences={false}
+                    onChange={(updated) => { if (updated.field !== "condition") updateCriterion(updated); }}
+                    onRemove={criteria.length > 1 ? removeCriterion : undefined} />
+                );
+                const { field } = criterion;
+                const checksPresence = field === "assignedTo" || field === "contractsCi";
                 return (
                   <div className="dashboard-card-setting-row" key={position}>
                     <label className="settings-field">
-                      <span>Campo</span>
-                      <select value={criterion.field} onChange={(event) =>
-                        updateCriterion(newCriterion(event.target.value as TicketConditionCriterion["field"]))}>
-                        {Object.entries(criterionLabels).map(([field, label]) =>
-                          <option key={field} value={field}>{label}</option>)}
+                      <span>Colonna</span>
+                      <select value="legacy" onChange={(event) => {
+                        const selected = event.target.value as DashboardCardRule["field"] | "card";
+                        updateCriterion(selected === "card" ? { field: "card", value: "" }
+                          : { field: selected, operator: "equals", value: selected === "highlighted" || selected === "reopened" ? "1" : "" });
+                      }}>
+                        <option value="legacy">{criterionLabels[field]} (criterio esistente)</option>
+                        <CriterionColumnOptions references={references} allowReferences={false} />
                       </select>
                     </label>
                     <label className="settings-field">
@@ -151,16 +168,14 @@ export function TicketConditionSettings({ rules, onChange }: {
                       <CriterionValue criterion={criterion} onChange={updateCriterion} />
                     </label>}
                     <button className="button button-secondary" type="button" disabled={criteria.length === 1}
-                      onClick={() => updateRule((item) => ({
-                        ...item, criteria: getTicketConditionCriteria(item).filter((_, index) => index !== position),
-                      }))}>Rimuovi criterio</button>
+                      onClick={removeCriterion}>Rimuovi criterio</button>
                   </div>
                 );
               })}
               <div className="dashboard-card-setting-row">
                 <button className="button button-secondary" type="button" disabled={criteria.length >= MAX_DASHBOARD_CARD_RULES}
                   onClick={() => updateRule((item) => ({
-                    ...item, criteria: [...getTicketConditionCriteria(item), newCriterion("status")],
+                    ...item, criteria: [...getTicketConditionCriteria(item), defaultCriterion],
                   }))}>Aggiungi criterio</button>
                 <button className="button button-secondary" type="button" disabled={index === 0}
                   onClick={() => moveRule(rule.id, -1)}>Sposta su</button>
@@ -176,7 +191,7 @@ export function TicketConditionSettings({ rules, onChange }: {
           onClick={() => {
             const id = `condition-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`;
             onChange((current) => [...current, {
-              ...EMPTY_TICKET_CONDITION, id, label: "", criteria: [newCriterion("status")],
+              ...EMPTY_TICKET_CONDITION, id, label: "", criteria: [defaultCriterion],
             }]);
           }}>Aggiungi condizione</button>
       </div>

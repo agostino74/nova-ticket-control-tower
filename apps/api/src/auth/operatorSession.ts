@@ -1,14 +1,18 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Express, NextFunction, Request, Response, RequestHandler } from "express";
+import type { OperatorType } from "@nova/shared";
 
 const sessionCookie = "nova_operator_session";
 const sessionDurationMs = 8 * 60 * 60 * 1000;
 const failedLoginWindowMs = 60 * 1000;
 const maxFailedLogins = 5;
+const localOperatorType: OperatorType = { id: "l2", label: "Operatore L2" };
 
 interface OperatorSession {
   expiresAt: number;
   operatorName: string;
+  operatorUsername: string;
+  operatorType: OperatorType;
 }
 
 interface FailedLoginWindow {
@@ -23,7 +27,7 @@ function getCredentials(env: NodeJS.ProcessEnv): { username: string; password: s
   const username = env.CONTROL_TOWER_USERNAME?.trim();
   const password = env.CONTROL_TOWER_PASSWORD;
   if (!username || !password) return null;
-  const operatorName = env.CONTROL_TOWER_OPERATOR_NAME?.trim() || username;
+  const operatorName = env.CONTROL_TOWER_OPERATOR_NAME?.trim() || (username === "a.dimeglio" ? "Agostino Di Meglio" : username);
   return { username, password, operatorName };
 }
 
@@ -61,6 +65,8 @@ export function registerOperatorSessionRoutes(app: Express, env: NodeJS.ProcessE
       configured,
       authenticated: Boolean(session),
       operatorName: session?.operatorName ?? null,
+      operatorUsername: session?.operatorUsername ?? null,
+      operatorType: session?.operatorType ?? null,
     });
   });
 
@@ -90,13 +96,16 @@ export function registerOperatorSessionRoutes(app: Express, env: NodeJS.ProcessE
     failedLogins.delete(ip);
     const token = randomBytes(32).toString("base64url");
     const expiresAt = now + sessionDurationMs;
-    sessions.set(token, { expiresAt, operatorName: credentials.operatorName });
+    const profile = {
+      operatorName: credentials.operatorName, operatorUsername: credentials.username, operatorType: localOperatorType,
+    };
+    sessions.set(token, { expiresAt, ...profile });
     const secure = req.secure ? "; Secure" : "";
     res.setHeader(
       "Set-Cookie",
       `${sessionCookie}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionDurationMs / 1000}${secure}`,
     );
-    return res.json({ authenticated: true, operatorName: credentials.operatorName });
+    return res.json({ authenticated: true, ...profile });
   });
 
   app.post("/api/auth/logout", (req, res) => {

@@ -65,7 +65,6 @@ export function migrateDatabase(db: Database.Database): void {
         highlighted INTEGER NOT NULL DEFAULT 0 CHECK (highlighted IN (0, 1)),
         next_action_owner TEXT,
         next_check_at TEXT,
-        sla_due_at TEXT NOT NULL,
         servicenow_status TEXT NOT NULL DEFAULT 'Not imported',
         l2_monitoring_status TEXT NOT NULL CHECK (l2_monitoring_status IN (${statusConstraint})),
         status_since TEXT NOT NULL,
@@ -183,6 +182,14 @@ export function migrateDatabase(db: Database.Database): void {
         source_file_modified_at TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS ticket_devops_images (
+        ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (ticket_id, id)
+      );
+
       CREATE TABLE IF NOT EXISTS servicenow_import_batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         imported_at TEXT NOT NULL,
@@ -256,6 +263,32 @@ export function migrateDatabase(db: Database.Database): void {
       }
       db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (10, datetime('now'))");
     }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 11").get()) {
+      if (columns(db, "tickets").has("sla_due_at")) db.exec("ALTER TABLE tickets DROP COLUMN sla_due_at");
+      db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (11, datetime('now'))");
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 12").get()) {
+      const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational' AND json_valid(config_json)")
+        .get() as { config_json: string } | undefined;
+      if (saved) {
+        const config = JSON.parse(saved.config_json) as { attentionScoreWeights?: Record<string, unknown> };
+        if (config.attentionScoreWeights) {
+          delete config.attentionScoreWeights.sla_at_risk;
+          delete config.attentionScoreWeights.sla_breached;
+          db.prepare("UPDATE application_configuration SET config_json = ? WHERE config_key = 'l2_operational'")
+            .run(JSON.stringify(config));
+        }
+      }
+      db.exec("INSERT INTO schema_migrations (version, applied_at) VALUES (12, datetime('now'))");
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 13").get()) {
+      db.exec(`
+        UPDATE application_configuration
+        SET config_json = json_remove(config_json, '$.attentionScoreWeights', '$.serviceSla.queueOrder')
+        WHERE config_key = 'l2_operational' AND json_valid(config_json);
+        INSERT INTO schema_migrations (version, applied_at) VALUES (13, datetime('now'));
+      `);
+    }
     addColumn(db, "ticket_devops_links", "state_synced_at", "TEXT");
     addColumn(db, "ticket_devops_links", "state_sync_failed", "INTEGER NOT NULL DEFAULT 0");
     addColumn(db, "ticket_devops_links", "state_sync_project_url", "TEXT");
@@ -307,6 +340,7 @@ export function migrateDatabase(db: Database.Database): void {
     addColumn(db, "tickets", "status_since", "TEXT");
     addColumn(db, "tickets", "last_activity_at", "TEXT");
     addColumn(db, "tickets", "next_action", "TEXT");
+    addColumn(db, "tickets", "quick_note", "TEXT");
     addColumn(db, "tickets", "highlighted", "INTEGER NOT NULL DEFAULT 0 CHECK (highlighted IN (0, 1))");
     addColumn(db, "tickets", "next_action_owner", "TEXT");
     addColumn(db, "tickets", "next_action_category", "TEXT");
@@ -349,6 +383,16 @@ export function migrateDatabase(db: Database.Database): void {
     }
     if (eventColumns.has("from_status")) db.exec("ALTER TABLE ticket_events DROP COLUMN from_status");
     if (eventColumns.has("to_status")) db.exec("ALTER TABLE ticket_events DROP COLUMN to_status");
+
+    // Older XLSX imports hid both demo records and previously imported tickets.
+    db.exec(`
+      UPDATE tickets SET source = 'servicenow'
+      WHERE source = 'superseded' AND EXISTS (
+        SELECT 1 FROM ticket_events
+        WHERE ticket_events.ticket_id = tickets.id
+          AND event_type = 'imported' AND actor = 'Import XLSX'
+      )
+    `);
 
     if (hadLegacyStatus) {
       db.exec("DROP INDEX IF EXISTS idx_tickets_status");

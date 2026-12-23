@@ -4,8 +4,13 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import {
   DASHBOARD_CARD_BASES,
+  MANAGEMENT_GROUP_FIELDS,
+  MAX_MANAGEMENT_GROUPS,
   DASHBOARD_CARD_ASSIGNEE_FIELDS,
   DASHBOARD_CARD_COLORS,
+  SLA_MONITORING_STATES,
+  OPERATIONAL_ELAPSED_FIELDS,
+  DASHBOARD_CARD_BACKGROUNDS,
   DASHBOARD_CARD_SIZES,
   DASHBOARD_CARD_DATE_FIELDS,
   DASHBOARD_CARD_DATE_REFERENCE_TODAY,
@@ -17,6 +22,8 @@ import {
   DEFAULT_DASHBOARD_CARDS,
   DEFAULT_QUEUE_CARDS,
   DEFAULT_SERVICE_SLA,
+  DEFAULT_SERVICE_SLA_THRESHOLDS,
+  PREMIUM_SERVICE_SLA_THRESHOLDS,
   QUEUE_CARD_IDS,
   DEFAULT_TICKET_CONDITIONS,
   MAX_TICKET_CONDITIONS,
@@ -29,22 +36,6 @@ import {
   type OperationalConfiguration,
   type OperationalConfigurationEvent,
 } from "@nova/shared";
-
-const weight = z.number().finite().min(0).max(1000);
-const weightsSchema = z.object({
-  sla_breached: weight,
-  sla_at_risk: weight,
-  verification_failed: weight,
-  action_overdue: weight,
-  waiting_l2_verification: weight,
-  inactive_ticket: weight,
-  waiting_l3: weight,
-  retest_due_today: weight,
-  retest_overdue: weight,
-  next_check_reminder: weight,
-  action_missing: weight,
-  planning_incomplete: weight,
-}).strict();
 
 const groupCardFilterSchema = z.object({
   assignment_group: z.string().trim().max(255),
@@ -92,6 +83,8 @@ const azureDevOpsSchema = z.object({
     "Inserire l'URL HTTPS del progetto Azure DevOps (https://dev.azure.com/organizzazione/progetto).",
   ),
   workItemType: z.string().trim().min(1).max(64).default("Bug"),
+  areaPath: z.string().trim().max(512).optional(),
+  iterationPath: z.string().trim().max(512).optional(),
   fieldMappings: z.object({
     title: fieldReference.default("System.Title"),
     reproSteps: fieldReference.default("Microsoft.VSTS.TCM.ReproSteps"),
@@ -105,14 +98,14 @@ const azureDevOpsSchema = z.object({
   }),
   tags: z.string().trim().max(512).default("SERVICE_NOW, PRESIDIO_NOVA"),
   severityMapping: z.object({
-    "1": z.string().trim().min(1).max(64).default("2 - High"),
-    "2": z.string().trim().min(1).max(64).default("3 - Medium"),
-    "3": z.string().trim().min(1).max(64).default("4 - Low"),
+    "1": z.string().trim().min(1).max(64).default("1 - Critical"),
+    "2": z.string().trim().min(1).max(64).default("2 - High"),
+    "3": z.string().trim().min(1).max(64).default("3 - Medium"),
     "4": z.string().trim().min(1).max(64).default("4 - Low"),
   }).strict().default({
-    "1": "2 - High",
-    "2": "3 - Medium",
-    "3": "4 - Low",
+    "1": "1 - Critical",
+    "2": "2 - High",
+    "3": "3 - Medium",
     "4": "4 - Low",
   }),
 }).strict().default({
@@ -126,9 +119,9 @@ const azureDevOpsSchema = z.object({
   },
   tags: "SERVICE_NOW, PRESIDIO_NOVA",
   severityMapping: {
-    "1": "2 - High",
-    "2": "3 - Medium",
-    "3": "4 - Low",
+    "1": "1 - Critical",
+    "2": "2 - High",
+    "3": "3 - Medium",
     "4": "4 - Low",
   },
 });
@@ -151,9 +144,9 @@ const dashboardCardRuleSchema = z.object({
   ({ field, operator }) => operator !== "current_operator" || DASHBOARD_CARD_ASSIGNEE_FIELDS.some((assignee) => assignee === field),
   { path: ["operator"], message: "Operatore corrente si applica ai campi di assegnazione." },
 ).refine(
-  ({ field, operator, value }) => field !== "highlighted" || operator === "any_value"
+  ({ field, operator, value }) => (field !== "highlighted" && field !== "reopened") || operator === "any_value"
     || ((operator === "equals" || operator === "not_equals") && ["0", "1"].includes(value)),
-  { path: ["value"], message: "Per In evidenza selezionare Sì o No." },
+  { path: ["value"], message: "Selezionare Sì o No per In evidenza o Riaperto." },
 ).refine(
   ({ field, operator, relative }) => !relative || (
     DASHBOARD_CARD_DATE_FIELDS.some((dateField) => dateField === field)
@@ -187,12 +180,14 @@ const dashboardCardSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]{1,48}$/i),
   label: z.string().trim().min(1).max(64),
   color: z.enum(DASHBOARD_CARD_COLORS).default("auto"),
+  background: z.enum(DASHBOARD_CARD_BACKGROUNDS).optional(),
   base: z.enum(DASHBOARD_CARD_BASES).default("all").transform((): typeof DASHBOARD_CARD_BASES[number] => "all"),
   includeMevAndCompleted: z.boolean().optional(),
   includeMev: z.boolean().optional(),
   includeCompleted: z.boolean().optional(),
   size: z.enum(DASHBOARD_CARD_SIZES).optional(),
   row: z.number().int().min(1).max(MAX_DASHBOARD_CARDS).optional(),
+  position: z.number().int().min(0).max(MAX_DASHBOARD_CARDS + QUEUE_CARD_IDS.length - 1).optional(),
   match: z.enum(DASHBOARD_CARD_MATCH_MODES),
   rules: z.array(dashboardCardRuleSchema).max(MAX_DASHBOARD_CARD_RULES),
 }).strict();
@@ -211,7 +206,14 @@ const queueCardsSchema = z.array(dashboardCardSchema.extend({ id: z.string().ref
 const storedNextActionCategory = z.union([z.enum(NEXT_ACTION_CATEGORIES), z.literal("release")])
   .transform((category) => category === "release" ? undefined : category).optional();
 
+const actionFieldCriterionSchema = dashboardCardRuleSchema.refine(({ operator }) => operator !== "any_value", {
+  path: ["operator"], message: "L’opzione Qualsiasi è disponibile solo nei criteri delle card.",
+});
+const cardCriterionSchema = z.object({ field: z.literal("card"), value: z.string().regex(/^[a-z0-9-]{1,48}$/i) }).strict();
+
 const ticketConditionCriterionSchema = z.union([
+  actionFieldCriterionSchema,
+  cardCriterionSchema,
   z.object({
     field: z.enum(["status", "distributor", "assignmentGroup", "internalGroup", "tcsState",
       "assignedTo", "contractsCi", "l2Status", "minHoursInStatus", "minHoursInL2Status"]),
@@ -225,6 +227,26 @@ const ticketConditionCriterionSchema = z.union([
   z.object({ field: z.enum(["minHoursInStatus", "minHoursInL2Status"]), value: z.number().finite().min(0).max(720) }).strict(),
 ]);
 
+const monitoringRuleSchema = z.object({
+    id: z.string().regex(/^[a-z0-9-]{1,48}$/i),
+    label: z.string().trim().min(1).max(64),
+    color: z.enum(DASHBOARD_CARD_COLORS),
+    match: z.enum(DASHBOARD_CARD_MATCH_MODES),
+    criteria: z.array(z.union([
+      actionFieldCriterionSchema,
+      cardCriterionSchema,
+      z.object({ field: z.literal("condition"), value: z.string().regex(/^[a-z0-9-]{1,48}$/i) }).strict(),
+      z.object({ field: z.literal("sla"), indicator: z.enum(["TRRA", "TROI"]), value: z.enum(SLA_MONITORING_STATES) }).strict(),
+      z.object({ field: z.literal("slaPhase"), indicator: z.enum(["TRRA", "TROI"]), value: z.enum(["running", "paused", "finished"]) }).strict(),
+      z.object({ field: z.literal("nextAction"), value: z.string().trim().max(1000) }).strict(),
+      z.object({ field: z.literal("elapsedHours"), from: z.enum(OPERATIONAL_ELAPSED_FIELDS), value: z.number().finite().min(0).max(720) }).strict(),
+    ])).min(1).max(MAX_DASHBOARD_CARD_RULES),
+  }).strict();
+const monitoringRulesSchema = z.array(monitoringRuleSchema).max(MAX_DASHBOARD_CARDS).refine(
+    (rules) => new Set(rules.map(({ id }) => id)).size === rules.length,
+    "Ogni priorità deve avere un identificativo distinto.",
+  ).optional();
+
 const operationalConfigSchema = z.object({
   dashboardCards: dashboardCardsSchema,
   queueCards: queueCardsSchema,
@@ -236,7 +258,16 @@ const operationalConfigSchema = z.object({
     saturdayEnd: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).optional(),
     holidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(366),
     troiCategoryByPriority: z.record(z.string(), z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
-    queueOrder: z.enum(["existing", "nearest", "troi_first", "trra_first"]),
+    thresholdsByPriority: z.record(z.string(), z.object({
+      trraTargetHours: z.number().finite().min(0).max(720),
+      trraMaxHours: z.number().finite().min(0).max(720),
+      troiTargetHours: z.number().finite().min(0).max(720),
+      troiMaxHours: z.number().finite().min(0).max(720),
+    }).strict().refine(({ trraTargetHours, trraMaxHours }) => trraMaxHours === 0 || trraMaxHours >= trraTargetHours, {
+      path: ["trraMaxHours"], message: "Il limite massimo TRRA deve essere zero o maggiore della prima soglia.",
+    }).refine(({ troiTargetHours, troiMaxHours }) => troiMaxHours === 0 || troiMaxHours >= troiTargetHours, {
+      path: ["troiMaxHours"], message: "Il limite massimo TROI deve essere zero o maggiore della prima soglia.",
+    })).optional(),
   }).strict().refine(({ workStart, workEnd }) => (!workStart && !workEnd) || Boolean(workStart && workEnd && workStart < workEnd), {
     path: ["workEnd"], message: "Indicare un orario di fine successivo all’inizio.",
   }).refine(({ saturdayStart, saturdayEnd }) =>
@@ -246,12 +277,14 @@ const operationalConfigSchema = z.object({
     const previousBlankSchedule = config.saturdayStart === undefined && config.saturdayEnd === undefined && !config.workStart && !config.workEnd;
     return {
       ...config,
+      thresholdsByPriority: config.thresholdsByPriority
+        ?? (config.profile === "premium" ? PREMIUM_SERVICE_SLA_THRESHOLDS : DEFAULT_SERVICE_SLA_THRESHOLDS),
       workStart: previousBlankSchedule ? DEFAULT_SERVICE_SLA.workStart : config.workStart,
       workEnd: previousBlankSchedule ? DEFAULT_SERVICE_SLA.workEnd : config.workEnd,
       saturdayStart: config.saturdayStart ?? DEFAULT_SERVICE_SLA.saturdayStart,
       saturdayEnd: config.saturdayEnd ?? DEFAULT_SERVICE_SLA.saturdayEnd,
     };
-  }).default({ ...DEFAULT_SERVICE_SLA, troiCategoryByPriority: {} }),
+  }).default({ ...DEFAULT_SERVICE_SLA, troiCategoryByPriority: {}, thresholdsByPriority: DEFAULT_SERVICE_SLA_THRESHOLDS }),
   ticketConditions: z.array(z.object({
     id: z.string().regex(/^[a-z0-9-]{1,48}$/i),
     label: z.string().trim().min(1).max(64),
@@ -286,10 +319,9 @@ const operationalConfigSchema = z.object({
     category: storedNextActionCategory,
     match: z.enum(DASHBOARD_CARD_MATCH_MODES),
     rules: z.array(z.union([
-      dashboardCardRuleSchema.refine(({ operator }) => operator !== "any_value", {
-        path: ["operator"], message: "L’opzione Qualsiasi è disponibile solo nei criteri delle card.",
-      }),
-      z.object({ field: z.enum(["condition", "card"]), value: z.string().regex(/^[a-z0-9-]{1,48}$/i) }).strict(),
+      actionFieldCriterionSchema,
+      cardCriterionSchema,
+      z.object({ field: z.literal("condition"), value: z.string().regex(/^[a-z0-9-]{1,48}$/i) }).strict(),
     ])).min(1).max(MAX_DASHBOARD_CARD_RULES),
   }).strict()).max(MAX_NEXT_ACTION_RULES).refine(
     (rules) => new Set(rules.map(({ id }) => id)).size === rules.length,
@@ -313,8 +345,33 @@ const operationalConfigSchema = z.object({
     L2: groupCardFilterModesSchema,
     L3: groupCardFilterModesSchema,
   }).strict().default(defaultGroupCardFilterModes),
+  managementGroups: z.array(z.object({
+    id: z.string().regex(/^[a-z0-9-]{1,48}$/i),
+    label: z.string().trim().min(1).max(64),
+    match: z.enum(DASHBOARD_CARD_MATCH_MODES),
+    criteria: z.array(z.object({
+      field: z.enum(MANAGEMENT_GROUP_FIELDS),
+      operator: z.enum(["equals", "empty", "not_null", "or", "and"]),
+      value: z.string().trim().max(255),
+    }).strict().refine(({ operator, value }) =>
+      (operator !== "or" && operator !== "and") || value.split(/[,\n]+/).some((term) => term.trim()),
+    { path: ["value"], message: "Inserire almeno un valore per gli operatori OR e AND." }))
+      .min(1).max(MAX_DASHBOARD_CARD_RULES),
+  }).strict()).max(MAX_MANAGEMENT_GROUPS).refine(
+    (groups) => new Set(groups.map(({ id }) => id)).size === groups.length,
+    "Ogni gruppo di gestione deve avere un identificativo distinto.",
+  ).optional(),
   azureDevOps: azureDevOpsSchema,
-  azureDevOpsSogei: azureDevOpsSchema,
+  azureDevOpsSogei: azureDevOpsSchema.transform((config) => {
+    const projectUrl = config.projectUrl.replace(/\/+$/, "").toLowerCase();
+    if (projectUrl !== "https://dev.azure.com/extramef1collection/nova"
+      && projectUrl !== "https://extramef1collection.visualstudio.com/nova") return config;
+    return {
+      ...config,
+      areaPath: config.areaPath ?? "NOVA\\EXTRA\\ads2020",
+      iterationPath: config.iterationPath ?? "NOVA\\sogei\\Presidio_Nova",
+    };
+  }),
   thresholds: z.object({
     inactiveAfterHours: z.number().finite().min(0).max(720),
     waitingL3AfterHours: z.number().finite().min(0).max(720),
@@ -322,8 +379,29 @@ const operationalConfigSchema = z.object({
     nextCheckReminderHours: z.number().finite().min(0).max(168),
     retestOverdueGraceHours: z.number().finite().min(0).max(720),
   }).strict(),
-  attentionScoreWeights: weightsSchema,
+  operationalPriorities: monitoringRulesSchema,
+  alertRules: monitoringRulesSchema,
+  workQueueGroups: z.array(z.object({
+    id: z.string().regex(/^[a-z0-9-]{1,48}$/i),
+    label: z.string().trim().min(1).max(64),
+    color: z.enum(DASHBOARD_CARD_COLORS),
+  }).strict()).max(64).refine((groups) => new Set(groups.map(({ id }) => id)).size === groups.length,
+    "Ogni gruppo deve avere un identificativo distinto.").optional(),
+  workRules: z.array(monitoringRuleSchema.extend({
+    groupId: z.string().regex(/^[a-z0-9-]{1,48}$/i).optional(),
+    suggestedAction: z.string().trim().max(1000).optional(),
+    actionCategory: z.enum(NEXT_ACTION_CATEGORIES).optional(),
+  }).refine((rule) => Boolean(rule.groupId || rule.suggestedAction),
+    "Scegli un gruppo o imposta una prossima azione suggerita."))
+    .max(64).refine((rules) => new Set(rules.map(({ id }) => id)).size === rules.length,
+      "Ogni regola deve avere un identificativo distinto.").optional(),
 }).strict().superRefine((configuration, context) => {
+  configuration.workRules?.forEach((rule, index) => {
+    const group = configuration.workQueueGroups?.find(({ id }) => id === rule.groupId);
+    if (rule.groupId && !group) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["workRules", index, "groupId"], message: "Il gruppo selezionato non esiste." });
+    }
+  });
   for (const group of ["L1", "L2", "L3"] as const) {
     for (const field of ["assignment_group", "internal_group", "distributor"] as const) {
       const mode = configuration.groupCardFilterModes[group][field];
@@ -365,12 +443,23 @@ function readStoredConfig(db: Database.Database): { values: OperationalConfigVal
   const row = db.prepare(`
     SELECT config_json, updated_at FROM application_configuration WHERE config_key = ?
   `).get(configKey) as { config_json: string; updated_at: string | null };
-  return { values: operationalConfigSchema.parse(JSON.parse(row.config_json)), updatedAt: row.updated_at };
+  return { values: parseStoredConfiguration(row.config_json), updatedAt: row.updated_at };
 }
 
 export function getOperationalConfiguration(db: Database.Database): OperationalConfiguration {
   const { values, updatedAt } = readStoredConfig(db);
   return { ...values, updatedAt };
+}
+
+function parseStoredConfiguration(value: string): OperationalConfigValues {
+  const parsed = JSON.parse(value) as { attentionScoreWeights?: unknown; serviceSla?: { queueOrder?: unknown };
+    workQueueGroups?: { subgroups?: unknown }[]; workRules?: { subgroupId?: unknown }[];
+  };
+  delete parsed.attentionScoreWeights;
+  if (parsed.serviceSla) delete parsed.serviceSla.queueOrder;
+  if (Array.isArray(parsed.workQueueGroups)) for (const group of parsed.workQueueGroups) delete group?.subgroups;
+  if (Array.isArray(parsed.workRules)) for (const rule of parsed.workRules) delete rule?.subgroupId;
+  return operationalConfigSchema.parse(parsed);
 }
 
 export function getOperationalConfigurationHistory(db: Database.Database): OperationalConfigurationEvent[] {
@@ -386,8 +475,8 @@ export function getOperationalConfigurationHistory(db: Database.Database): Opera
   }>;
   return rows.map((row) => ({
     id: row.id,
-    previousConfiguration: operationalConfigSchema.parse(JSON.parse(row.previous_value)),
-    newConfiguration: operationalConfigSchema.parse(JSON.parse(row.new_value)),
+    previousConfiguration: parseStoredConfiguration(row.previous_value),
+    newConfiguration: parseStoredConfiguration(row.new_value),
     actor: row.actor,
     createdAt: row.created_at,
   }));

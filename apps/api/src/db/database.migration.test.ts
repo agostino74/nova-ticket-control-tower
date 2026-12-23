@@ -47,6 +47,30 @@ test("moves the old monitoring condition to the ServiceNow waiting-for-distribut
   }
 });
 
+test("removes the legacy demo SLA column and saved attention weights", () => {
+  const db = new Database(":memory:");
+  try {
+    migrateDatabase(db);
+    db.exec("ALTER TABLE tickets ADD COLUMN sla_due_at TEXT NOT NULL DEFAULT ''");
+    db.prepare(`
+      INSERT INTO application_configuration (config_key, config_json)
+      VALUES ('l2_operational', ?)
+      ON CONFLICT(config_key) DO UPDATE SET config_json = excluded.config_json
+    `).run(JSON.stringify({ attentionScoreWeights: { sla_at_risk: 10, sla_breached: 80, waiting_l3: 15 } }));
+    db.prepare("DELETE FROM schema_migrations WHERE version IN (11, 12, 13)").run();
+
+    migrateDatabase(db);
+
+    const ticketColumns = new Set((db.pragma("table_info(tickets)") as Array<{ name: string }>).map(({ name }) => name));
+    assert.equal(ticketColumns.has("sla_due_at"), false);
+    const saved = db.prepare("SELECT config_json FROM application_configuration WHERE config_key = 'l2_operational'")
+      .get() as { config_json: string };
+    assert.equal("attentionScoreWeights" in JSON.parse(saved.config_json), false);
+  } finally {
+    db.close();
+  }
+});
+
 test("legacy status migrates to L2 status without inferring ServiceNow status", () => {
   const db = new Database(":memory:");
   const stamp = "2026-11-11T09:00:00.000Z";

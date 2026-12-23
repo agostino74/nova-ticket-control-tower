@@ -11,8 +11,8 @@ import type {
 import { monitorTicket } from "./monitoring";
 import { getOperationalConfiguration } from "../config/operational";
 import { projectKey } from "../devops/azureDevOps";
-import { DEFAULT_SERVICE_SLA } from "@nova/shared";
-import { calculateServiceSla, readServiceSlaHistory } from "./serviceSla";
+import { DEFAULT_SERVICE_SLA, TICKET_SEARCH_FIELDS } from "@nova/shared";
+import { calculateServiceSla, isServiceNowReopening, readServiceSlaHistory } from "./serviceSla";
 
 export interface TicketFilters {
   serviceNowStatus?: string;
@@ -33,7 +33,11 @@ const linkedTcsState = `
     AND tcs.target_key = 'primary' AND tcs.status = 'created' AND tcs.state_sync_project_url = @tcsProjectUrl
 `;
 const tcsStateColumns = `
-  sogei.relink_required AS devops_pair_requires_relink,
+  COALESCE(sogei.relink_required, (
+    SELECT 1 FROM ticket_devops_links
+    WHERE ticket_id = tickets.id AND target_key = 'sogei' AND status = 'created'
+      AND linked_at IS NULL AND (relink_required = 1 OR correlation_tag IS NOT NULL)
+  )) AS devops_pair_requires_relink,
   (SELECT group_concat(work_item_id) FROM ticket_devops_detached
     WHERE ticket_id = tickets.id AND target_key = 'sogei' AND project_key = @sogeiProjectKey) AS sogei_detached_ids,
   tcs.work_item_state AS tcs_state, tcs.state_synced_at AS tcs_state_synced_at, tcs.state_sync_failed AS tcs_state_sync_failed,
@@ -43,8 +47,8 @@ const tcsStateColumns = `
 `;
 
 export function listClosedTicketHistory(db: Database.Database): ClosedTicketHistoryEntry[] {
-  return db.prepare(`
-    SELECT tickets.id, tickets.number, tickets.title, tickets.description, tickets.nova_module,
+  const rows = db.prepare(`
+    SELECT tickets.id, tickets.source, tickets.sys_id, tickets.number, tickets.title, tickets.description, tickets.nova_module,
       tickets.category, tickets.subcategory, tickets.severity, tickets.l2_assignee, tickets.opened_at,
       tickets.servicenow_updated_at, tickets.contracts_ci, sogei.work_item_id AS sogei_work_item_id,
       closure.created_at AS closed_at, tickets.servicenow_status, tickets.l2_monitoring_status,
@@ -68,7 +72,11 @@ export function listClosedTicketHistory(db: Database.Database): ClosedTicketHist
       )
     WHERE tickets.l2_monitoring_status = 'closed' AND tickets.source != 'superseded'
     ORDER BY closure.created_at DESC, tickets.opened_at DESC, tickets.id DESC
-  `).all() as ClosedTicketHistoryEntry[];
+  `).all() as Array<ClosedTicketHistoryEntry & Pick<Ticket, "source" | "sys_id">>;
+  const changes = rows.some(({ source }) => source === "servicenow") ? readServiceSlaHistory(db) : undefined;
+  return rows.map(({ source, sys_id, ...ticket }) => source === "servicenow"
+    ? { ...ticket, reopenings: changes?.get(sys_id)?.filter(isServiceNowReopening).length ?? 0 }
+    : ticket);
 }
 
 export function listTickets(
@@ -95,7 +103,9 @@ export function listTickets(
     params.priority = filters.priority;
   }
   if (filters.search) {
-    clauses.push("(number LIKE @search OR title LIKE @search OR site LIKE @search OR nova_module LIKE @search OR l2_assignee LIKE @search OR assignment_group LIKE @search OR internal_group LIKE @search OR contracts_ci LIKE @search)");
+    const columns = TICKET_SEARCH_FIELDS.map((field) =>
+      field === "sogei_work_item_id" ? "sogei.work_item_id" : `tickets.${field}`);
+    clauses.push(`(${columns.map((column) => `${column} LIKE @search`).join(" OR ")})`);
     params.search = `%${filters.search}%`;
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";

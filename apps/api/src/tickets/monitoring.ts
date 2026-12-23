@@ -4,28 +4,24 @@ import type {
   MonitoredTicket,
   NextActionStatus,
   OperationalConfiguration,
-  SlaMetrics,
   Ticket,
   VerificationOutcome,
 } from "@nova/shared";
-import { MONITORING_CONFIG } from "../config/sla";
 import { getDefaultOperationalConfiguration } from "../config/operational";
 
 type OperationalConfigValues = Omit<OperationalConfiguration, "updatedAt">;
 
 const localDateFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: MONITORING_CONFIG.timezone,
+  timeZone: "Europe/Rome",
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
 });
 
 const attentionReasons: Array<{ flag: MonitoringFlag; reason: string }> = [
-  { flag: "sla_breached", reason: "SLA DEMO superato" },
   { flag: "verification_failed", reason: "Verifica KO" },
   { flag: "waiting_l2_verification", reason: "Verifica L2 richiesta" },
   { flag: "action_overdue", reason: "Azione scaduta" },
-  { flag: "sla_at_risk", reason: "SLA DEMO a rischio" },
   { flag: "inactive_ticket", reason: "Ticket inattivo" },
   { flag: "waiting_l3", reason: "Attesa risposta L3" },
   { flag: "retest_due_today", reason: "Retest previsto oggi" },
@@ -65,18 +61,6 @@ export function monitorTicket(
   config: OperationalConfigValues = getDefaultOperationalConfiguration(),
 ): MonitoredTicket {
   const nextActionStatus = classifyNextAction(ticket, now);
-  const sla: SlaMetrics = {
-      mode: MONITORING_CONFIG.mode,
-      configured: false,
-      level: null,
-      target_hours: null,
-      elapsed_hours: null,
-      remaining_hours: null,
-      consumed_percent: null,
-      due_at: null,
-      at_risk: false,
-      breached: false,
-    };
   const lastActivityAt = Date.parse(ticket.last_activity_at);
   const inactiveAfterMs = config.thresholds.inactiveAfterHours * 60 * 60 * 1000;
   const statusSince = Date.parse(ticket.status_since);
@@ -107,18 +91,11 @@ export function monitorTicket(
     inactive_ticket: ticket.l2_monitoring_status !== "closed"
       && Number.isFinite(lastActivityAt)
       && now - lastActivityAt >= inactiveAfterMs,
-    sla_at_risk: sla.at_risk,
-    sla_breached: sla.breached,
   };
-  const operationalAttentionScore = attentionReasons.reduce((score, item) =>
-    score + (flags[item.flag] ? config.attentionScoreWeights[item.flag] : 0), 0);
-
   return {
     ...ticket,
     next_action_status: nextActionStatus,
     monitoring_flags: flags,
-    sla_metrics: sla,
-    operational_attention_score: operationalAttentionScore,
     attention_reasons: attentionReasons.filter((item) => flags[item.flag]).map((item) => item.reason),
   };
 }
@@ -132,17 +109,13 @@ export function buildOperationalSummary(
   const count = (flag: MonitoringFlag) => openTickets.filter((ticket) => ticket.monitoring_flags[flag]).length;
   return {
     generated_at: new Date(now).toISOString(),
-    monitoring_mode: MONITORING_CONFIG.mode,
     configuration: {
-      timezone: MONITORING_CONFIG.timezone,
+      timezone: "Europe/Rome",
       inactive_after_hours: config.thresholds.inactiveAfterHours,
       waiting_l3_after_hours: config.thresholds.waitingL3AfterHours,
       waiting_l2_verification_after_hours: config.thresholds.waitingL2VerificationAfterHours,
       next_check_reminder_hours: config.thresholds.nextCheckReminderHours,
       retest_overdue_grace_hours: config.thresholds.retestOverdueGraceHours,
-      sla_risk_threshold_percent: MONITORING_CONFIG.slaRiskThresholdPercent,
-      sla_target_hours: MONITORING_CONFIG.slaTargetHours,
-      attention_score_weights: config.attentionScoreWeights,
     },
     open_l2: openTickets.length,
     action_overdue: count("action_overdue"),
@@ -155,8 +128,6 @@ export function buildOperationalSummary(
     next_check_reminder: count("next_check_reminder"),
     verification_failed: count("verification_failed"),
     inactive_ticket: count("inactive_ticket"),
-    sla_demo_at_risk: count("sla_at_risk"),
-    sla_demo_breached: count("sla_breached"),
   };
 }
 
@@ -178,7 +149,6 @@ export function getAttentionTickets(
     .filter((ticket) => !filters.severity || ticket.severity === filters.severity)
     .filter((ticket) => !filters.monitoringFlag || ticket.monitoring_flags[filters.monitoringFlag])
     .sort((left, right) =>
-      right.operational_attention_score - left.operational_attention_score
-      || left.opened_at.localeCompare(right.opened_at)
+      left.opened_at.localeCompare(right.opened_at)
       || left.id - right.id);
 }

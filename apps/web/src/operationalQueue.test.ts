@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EMPTY_TICKET_CONDITION, MONITOR_TICKET_CONDITION, type MonitoredTicket, type OperationalConfiguration, type TicketConditionRule } from "@nova/shared";
+import { EMPTY_TICKET_CONDITION, MONITOR_TICKET_CONDITION, type DashboardCardConfiguration, type MonitoredTicket, type OperationalConfiguration, type TicketConditionRule } from "@nova/shared";
 import { loadOperationalDashboard, loadTicketDetail } from "./operationalData";
 import {
   emptyOperationalFilters,
@@ -11,11 +11,44 @@ import {
   getSogeiTicketReference,
   getTicketCondition,
   groupTicketsByCondition,
+  groupTicketsByManagement,
   sortQueueTickets,
   sortQueueByColumn,
   type OperationalFilters,
 } from "./operationalQueue";
 import { makeMonitoredTicket } from "./operationalQueue.fixtures";
+import { matchesDashboardCard } from "./dashboardCards";
+
+test("reopened tickets can match a card and a condition independently of manual highlighting", () => {
+  const ticket = makeMonitoredTicket(1);
+  const reopened = { ...ticket, service_sla: { phases: [], reopenings: 1, reopened: true, firstObservation: null } };
+  const criterion = { field: "reopened", operator: "equals", value: "1" } as const;
+  const condition: TicketConditionRule = {
+    ...EMPTY_TICKET_CONDITION, id: "reopened", label: "Riaperto", criteria: [criterion],
+  };
+  const card: DashboardCardConfiguration = {
+    id: "reopened", label: "Riaperti", color: "auto", base: "all", match: "all", rules: [criterion],
+  };
+  assert.equal(getTicketCondition(reopened, [condition]), "Riaperto");
+  assert.notEqual(getTicketCondition(ticket, [condition]), "Riaperto");
+  assert.equal(matchesDashboardCard(reopened, card, Date.now()), true);
+  assert.equal(matchesDashboardCard({ ...ticket, highlighted: 1 }, card, Date.now()), false);
+});
+
+test("queue search matches linked IDs, imported SOGEI references and ServiceNow fields", () => {
+  const ticket = {
+    ...makeMonitoredTicket(1),
+    sogei_work_item_id: "825691",
+    ado_id: "736482",
+    contracts_ci: "[SOGEI] 947503",
+    servicenow_assigned_to: "Luca Verdi",
+    description: "Errore durante la protocollazione",
+  };
+  const tickets = [ticket, makeMonitoredTicket(2)];
+  for (const search of ["82569", "736482", "947503", "  LUCA VERDI ", "protocollazione"]) {
+    assert.deepEqual(filterOperationalTickets(tickets, { ...emptyOperationalFilters(), search }), [ticket]);
+  }
+});
 
 test("condition criteria on the same field can match alternatives or require all criteria", () => {
   const ticket = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", distributor: "SOGEI" };
@@ -40,6 +73,48 @@ test("condition criteria on the same field can match alternatives or require all
   };
   assert.equal(getTicketCondition(ticket, [emptyDistributor]), "Attivo");
   assert.equal(getTicketCondition({ ...ticket, distributor: " " }, [emptyDistributor]), rule.label);
+});
+
+test("conditions can combine shared field comparisons and a configured card", () => {
+  const ticket = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", distributor: "SOGEI", app_assigned_to: "Operatore" };
+  const condition: TicketConditionRule = {
+    ...EMPTY_TICKET_CONDITION, id: "shared", label: "Da verificare",
+    criteria: [
+      { field: "card", value: "sogei" },
+      { field: "app_assigned_to", operator: "current_operator", value: "" },
+    ],
+  };
+  const configuration: OperationalFilters = {
+    ...emptyOperationalFilters(), operatorName: "Operatore", ticketConditions: [condition], condition: condition.label,
+    dashboardCards: [{
+      id: "sogei", label: "SOGEI", base: "all", color: "auto", match: "all",
+      rules: [{ field: "distributor", operator: "equals", value: "SOGEI" }],
+    }],
+  };
+  assert.deepEqual(filterOperationalTickets([ticket, { ...ticket, distributor: "Altro" }], configuration), [ticket]);
+  assert.equal(getTicketCondition(ticket, [condition], Date.now(), { ...configuration, operatorName: "Altro" }), "Attivo");
+});
+
+test("exact TAG criteria distinguish GAR from NO GAR in conditions and next actions", () => {
+  const ticket = { ...makeMonitoredTicket(1), servicenow_status: "Attivo", tag: "NOVA; NO GAR", next_action: null };
+  const criterion = { field: "tag", operator: "equals", value: "NO_GAR" } as const;
+  assert.equal(getTicketCondition(ticket, [
+    { ...EMPTY_TICKET_CONDITION, id: "gar", label: "In garanzia", criteria: [{ ...criterion, value: "GAR" }] },
+    { ...EMPTY_TICKET_CONDITION, id: "no-gar", label: "Non in garanzia", criteria: [criterion] },
+  ]), "Non in garanzia");
+  assert.equal(getNextAction(ticket, { nextActionRules: [
+    { id: "gar", text: "Gestire in garanzia", match: "all", rules: [{ ...criterion, value: "GAR" }] },
+    { id: "no-gar", text: "Verificare il perimetro", match: "all", rules: [criterion] },
+  ] }).text, "Verificare il perimetro");
+});
+
+test("management grouping uses the first match and retains unmatched tickets", () => {
+  const sogei = { ...makeMonitoredTicket(1), distributor: "SOGEI", internal_group: "NOVA L3 ADS" };
+  const unmatched = makeMonitoredTicket(2);
+  assert.deepEqual(groupTicketsByManagement([sogei, unmatched], [
+    { id: "sogei", label: "Sogei", match: "all", criteria: [{ field: "distributor", operator: "equals", value: "SOGEI" }] },
+    { id: "L3", label: "L3", match: "all", criteria: [{ field: "internal_group", operator: "equals", value: "NOVA L3 ADS" }] },
+  ]), [["Sogei", [sogei]], ["L3", []], ["Senza gruppo di gestione", [unmatched]]]);
 });
 
 test("the first matching configured action takes precedence over a user note", () => {
@@ -174,20 +249,13 @@ test("condition groups use the ServiceNow state and its duration instead of inac
   assert.deepEqual(groupTicketsByCondition(tickets, [], now).get("Senza condizione"), tickets);
 });
 
-test("the queue sorts by internal operational score descending", () => {
-  const low = makeMonitoredTicket(1, { action_missing: true }, 10);
-  const high = makeMonitoredTicket(2, { sla_breached: true }, 90);
-  const middle = makeMonitoredTicket(3, { waiting_l3: true }, 40);
-  assert.deepEqual(sortQueueTickets([low, high, middle]).map((item) => item.id), [2, 3, 1]);
-});
-
-test("queue sorting breaks priority ties by check date and ticket number", () => {
-  const urgent = { ...makeMonitoredTicket(1, { sla_at_risk: true }, 50), next_check_at: null, severity: "Low" };
-  const later = { ...makeMonitoredTicket(2, { sla_at_risk: true }, 10), next_check_at: "2026-12-17T10:00:00Z", severity: "High" };
+test("queue sorts by check date and ticket number", () => {
+  const urgent = { ...makeMonitoredTicket(1, { waiting_l3: true }, 50), next_check_at: null, severity: "Low" };
+  const later = { ...makeMonitoredTicket(2, { waiting_l3: true }, 10), next_check_at: "2026-12-17T10:00:00Z", severity: "High" };
   const first = { ...later, id: 3, number: "INC1003", next_check_at: "2026-12-16T10:00:00Z" };
   const tied = { ...first, id: 4, number: "INC1004" };
   const tickets = [tied, later, first, urgent];
-  assert.deepEqual(sortQueueTickets(tickets).map(({ id }) => id), [1, 3, 4, 2]);
+  assert.deepEqual(sortQueueTickets(tickets).map(({ id }) => id), [3, 4, 2, 1]);
   assert.deepEqual(sortQueueByColumn(tickets, { column: "severity", direction: "asc" }, undefined, 0).map(({ id }) => id), [1, 2, 3, 4]);
   assert.deepEqual(sortQueueByColumn(tickets, { column: "severity", direction: "desc" }, undefined, 0).map(({ id }) => id), [2, 3, 4, 1]);
 });

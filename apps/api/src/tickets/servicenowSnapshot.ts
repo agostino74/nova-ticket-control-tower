@@ -54,14 +54,21 @@ export function getServiceNowImportHistory(
     FROM servicenow_import_batches ORDER BY id DESC LIMIT ? OFFSET ?
   `).all(limit, offset) as Omit<ServiceNowImportBatch, "changes">[];
   const getChanges = db.prepare(`
-    SELECT id, sys_id, number, change_type, field_name, old_value, new_value
-    FROM servicenow_import_changes WHERE import_id = ? ORDER BY id
+    SELECT change.id, change.sys_id, change.number, change.change_type, change.field_name,
+      change.old_value, change.new_value,
+      CASE WHEN change.change_type = 'created' THEN EXISTS (
+        SELECT 1 FROM servicenow_import_changes AS earlier
+        WHERE earlier.number = change.number COLLATE NOCASE AND earlier.import_id < change.import_id
+      ) END AS previously_seen
+    FROM servicenow_import_changes AS change WHERE change.import_id = ? ORDER BY change.id
   `);
   return {
     total,
     imports: imports.map((batch) => ({
       ...batch,
-      changes: getChanges.all(batch.id) as ServiceNowSnapshotChange[],
+      changes: (getChanges.all(batch.id) as (ServiceNowSnapshotChange & { previously_seen: number | null })[])
+        .map(({ previously_seen, ...change }) => previously_seen === null ? change
+          : { ...change, seen_in_earlier_import: previously_seen === 1 }),
     })),
   };
 }
@@ -103,6 +110,10 @@ function persistSnapshot(
     FROM servicenow_queue_snapshot
   `).all() as ServiceNowRequestSnapshot[];
   const previousById = new Map(previousRecords.map((record) => [record.sys_id, record]));
+  const lastKnownSlaFields = db.prepare(`
+    SELECT servicenow_status AS state, assignment_group, internal_group
+    FROM tickets WHERE sys_id = ? AND source = 'servicenow'
+  `);
   const detectedChanges: Array<Omit<ServiceNowSnapshotChange, "id">> = [];
   let createdCount = 0;
   let changedCount = 0;
@@ -135,6 +146,17 @@ function persistSnapshot(
         old_value: null,
         new_value: null,
       });
+      const lastKnown = source === "xlsx" ? lastKnownSlaFields.get(record.sys_id) as
+        Pick<ServiceNowRequestSnapshot, "state" | "assignment_group" | "internal_group"> | undefined : undefined;
+      if (lastKnown) {
+        for (const field of ["state", "assignment_group", "internal_group"] as const) {
+          if (lastKnown[field] === record[field]) continue;
+          detectedChanges.push({
+            sys_id: record.sys_id, number: record.number, change_type: "updated",
+            field_name: field, old_value: lastKnown[field], new_value: record[field],
+          });
+        }
+      }
       continue;
     }
     let ticketChanged = false;
@@ -236,28 +258,30 @@ export function replaceServiceNowOperationalData(
   fileVersion?: ServiceNowXlsxFileVersion,
 ): ServiceNowSnapshotResponse {
   const importedAt = new Date().toISOString();
+  const operationalRecords = records.map((record) => {
+    const state = record.state.trim().toLocaleLowerCase("it-IT").replace(/\s+/g, " ");
+    const waitsForDistributor = [
+      "attesa distributore", "in attesa distributore", "attesa distribuzione", "in attesa distribuzione",
+      "awaiting distributor", "awaiting vendor", "waiting for vendor",
+    ].includes(state);
+    return waitsForDistributor ? record : { ...record, distributor: "" };
+  });
   db.transaction(() => {
-    const activeImports = new Set(
-      (db.prepare("SELECT sys_id FROM tickets WHERE source = 'servicenow'").all() as Array<{ sys_id: string }>)
-        .map((ticket) => ticket.sys_id),
-    );
-    db.prepare(`
-      UPDATE tickets SET source = 'superseded'
-      WHERE source = 'demo' OR (source = 'servicenow' AND l2_monitoring_status != 'closed')
-    `).run();
+    db.prepare("UPDATE tickets SET source = 'superseded' WHERE source = 'demo'").run();
+    persistSnapshot(db, operationalRecords, importedAt, "xlsx", fileVersion);
 
-    const existingTicket = db.prepare("SELECT id, l2_monitoring_status FROM tickets WHERE sys_id = ?");
+    const existingTicket = db.prepare("SELECT id, l2_monitoring_status, source FROM tickets WHERE sys_id = ?");
     const upsertTicket = db.prepare(`
       INSERT INTO tickets (
         sys_id, number, title, description, site, nova_module, function_name, reporter,
         assignment_group, internal_group, distributor, contracts_ci, l3_group, opened_at, category, subcategory,
-        environment, impact, urgency, priority, severity, l2_assignee, sla_due_at,
+        environment, impact, urgency, priority, severity, l2_assignee,
         servicenow_status, servicenow_status_since, servicenow_updated_at, servicenow_journal, servicenow_assigned_to, l2_monitoring_status, status_since, last_activity_at,
         created_at, updated_at, source, tag
       ) VALUES (
         @sys_id, @number, @title, @description, '', '', '', @requester,
         @assignment_group, @internal_group, @distributor, @contracts_ci, @internal_group, @opened_at, '', '',
-        '', '', @urgency, @priority, @severity, @assigned_to, '',
+        '', '', @urgency, @priority, @severity, @assigned_to,
         @state, @imported_at, @servicenow_updated_at, @servicenow_journal, @assigned_to, @l2_monitoring_status, @imported_at, @imported_at, @imported_at, @imported_at, 'servicenow', @tag
       )
       ON CONFLICT(sys_id) DO UPDATE SET
@@ -319,10 +343,12 @@ export function replaceServiceNowOperationalData(
       ) VALUES (?, 'imported_reopened', 'closed', 'new', ?, 'Import XLSX', ?)
     `);
 
-    for (const record of records) {
+    for (const record of operationalRecords) {
       const priority = getOperationalPriority(record.priority);
       const state = getOperationalServiceNowState(record.state);
-      const existing = existingTicket.get(record.sys_id) as { id: number; l2_monitoring_status: string } | undefined;
+      const existing = existingTicket.get(record.sys_id) as
+        { id: number; l2_monitoring_status: string; source: string } | undefined;
+      const wasImported = existing?.source === "servicenow";
       const result = upsertTicket.run({
         ...record,
         state: state.servicenowStatus,
@@ -330,13 +356,13 @@ export function replaceServiceNowOperationalData(
         priority,
         severity: getSeverity(priority),
         imported_at: importedAt,
-        was_imported: Number(activeImports.has(record.sys_id)),
+        was_imported: Number(wasImported),
         servicenow_updated_at: record.servicenow_updated_at ?? null,
         servicenow_journal: record.servicenow_journal ?? null,
         tag: record.tag ?? null,
       });
       const ticketId = existing?.id ?? Number(result.lastInsertRowid);
-      if (!activeImports.has(record.sys_id)) {
+      if (!wasImported) {
         insertImportEvent.run(ticketId, importedAt);
       }
       if (state.monitoringStatus === "closed" && existing?.l2_monitoring_status !== "closed") {
@@ -351,7 +377,6 @@ export function replaceServiceNowOperationalData(
       }
     }
 
-    persistSnapshot(db, records, importedAt, "xlsx", fileVersion);
   })();
   return getServiceNowQueueSnapshot(db);
 }
@@ -417,6 +442,12 @@ export function registerServiceNowSnapshotRoutes(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   app.get("/api/servicenow/queue/snapshot", (_req, res) => res.json(getServiceNowQueueSnapshot(db)));
+  app.get("/api/servicenow/queue/snapshot/last-xlsx-import", (_req, res) => {
+    const importedAt = db.prepare(`
+      SELECT imported_at FROM servicenow_import_batches WHERE source = 'xlsx' ORDER BY id DESC LIMIT 1
+    `).pluck().get();
+    return res.set("Cache-Control", "no-store").json({ imported_at: importedAt ?? null });
+  });
   app.get("/api/servicenow/queue/snapshot/history", (req: Request, res: Response) => {
     const limit = Number(req.query.limit ?? 20);
     const offset = Number(req.query.offset ?? 0);

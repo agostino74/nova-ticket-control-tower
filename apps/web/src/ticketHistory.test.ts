@@ -19,7 +19,9 @@ const tickets: ClosedTicketHistoryEntry[] = [
     servicenow_status: "Closed",
     l2_monitoring_status: "closed",
     l3_group: null,
-    ado_id: null,
+    ado_id: "736482",
+    sogei_work_item_id: "825691",
+    contracts_ci: "[SOGEI] 947503",
     latest_verification_at: "2026-10-10T11:00:00.000Z",
     latest_verification_outcome: "OK",
     latest_verification_notes: "Soluzione verificata.",
@@ -46,8 +48,9 @@ const tickets: ClosedTicketHistoryEntry[] = [
   },
 ];
 
-test("history search matches ServiceNow number, title, description, and module", () => {
-  for (const search of ["INC1001", "timeout", "allegati multipli", "liquidazione", "Liquidazione timeout"]) {
+test("history search matches ServiceNow fields and linked IDs", () => {
+  for (const search of ["INC1001", "timeout", "allegati multipli", "liquidazione", "Liquidazione timeout",
+    "736482", "82569", "947503", "Prestazioni"]) {
     assert.deepEqual(filterClosedTicketHistory(tickets, { ...emptyTicketHistoryFilters(), search }), [tickets[0]]);
   }
 });

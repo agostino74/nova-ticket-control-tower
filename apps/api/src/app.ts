@@ -88,7 +88,6 @@ export function createApp(db: Database.Database, env: NodeJS.ProcessEnv = proces
       stale: open.filter((ticket) => ticket.monitoring_flags.inactive_ticket),
       awaiting_verification: open.filter((ticket) => ticket.l2_monitoring_status === "awaiting_l2_verification"),
       retests_today: open.filter((ticket) => ticket.monitoring_flags.retest_due_today),
-      sla_risk: open.filter((ticket) => ticket.monitoring_flags.sla_at_risk || ticket.monitoring_flags.sla_breached),
       verification_ko: open.filter((ticket) => ticket.l2_monitoring_status === "verification_ko"),
       without_next_action: open.filter((ticket) => ticket.monitoring_flags.action_missing),
     };
@@ -99,7 +98,6 @@ export function createApp(db: Database.Database, env: NodeJS.ProcessEnv = proces
       stale_over_24h: queues.stale.length,
       awaiting_l2_verification: queues.awaiting_verification.length,
       retests_today: queues.retests_today.length,
-      sla_at_risk: queues.sla_risk.length,
       verification_ko: queues.verification_ko.length,
       without_next_action: queues.without_next_action.length,
       queues,

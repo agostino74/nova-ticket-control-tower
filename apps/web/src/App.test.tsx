@@ -16,7 +16,7 @@ import {
   toggleAssignedGroupSelection,
   toggleFilterValue,
 } from "./operationalQueue";
-import { demoOperationalSummary, makeMonitoredTicket } from "./operationalQueue.fixtures";
+import { makeMonitoredTicket } from "./operationalQueue.fixtures";
 
 const noop = () => {};
 
@@ -39,7 +39,7 @@ function dashboardProps(overrides: Partial<Parameters<typeof Dashboard>[0]> = {}
     allTickets: [makeMonitoredTicket(1, { waiting_l2_verification: true }, 20)],
     loading: false,
     filters: emptyOperationalFilters(),
-    view: "condition",
+    view: "all",
     includeCompletedTickets: false,
     includeMevTickets: false,
     onSearch: noop,
@@ -71,9 +71,9 @@ test("dashboard renders backend KPI labels, DEMO warning and attention reasons",
   assert.doesNotMatch(html, /Stati ServiceNow|A colpo d’occhio|Indicatori di presidio/);
   assert.doesNotMatch(html, /Flusso operativo L2|verifica finale L2/);
   for (const group of ["L1", "L2", "L3"]) assert.match(html, new RegExp(`>${group} · \\d+<`));
-  assert.match(html, /ASSISTENZA NOVA L1 ADS/);
-  assert.match(html, /ASSISTENZA NOVA L2 ADS/);
-  assert.match(html, /NOVA L3 ADS/);
+  assert.match(html, /ASSISTENZA NOVA L1 ADS/i);
+  assert.match(html, /ASSISTENZA NOVA L2 ADS/i);
+  assert.match(html, /NOVA L3 ADS/i);
   assert.match(html, />Tutti gli aperti</);
   assert.match(html, /IN ATTESA INFORMAZIONI DALL&#x27;UTENTE/);
   assert.match(html, /IN ATTESA CHE IL DISTRIBUTORE FACCIA UN&#x27;AZIONE/);
@@ -180,7 +180,7 @@ test("the full queue retains waiting tickets and shares the legacy badge and fil
   assert.match(filtered, /1 risultato/);
   assert.doesNotMatch(filtered, /INC1002/);
 
-  const grouped = render({ view: "condition", filters: { ...emptyOperationalFilters(), search: active.number } });
+  const grouped = render({ view: "all", filters: { ...emptyOperationalFilters(), search: active.number } });
   assert.match(grouped, /1 risultato/);
 });
 
@@ -276,11 +276,14 @@ test("grouped queue rows show the SOGEI ID beside the ticket number", () => {
 test("flow is available as a dedicated reference page", () => {
   const html = renderToStaticMarkup(createElement(WorkflowPage));
   assert.match(html, /<h1>Flusso operativo<\/h1>/);
-  assert.match(html, /Team L2 — Test in sviluppo \(CALM\)/);
-  assert.match(html, /Team L3 — Package e rilascio in collaudo/);
-  assert.match(html, /SOGEI — Rilascio in validazione e produzione/);
+  assert.match(html, /Team L1 — Triage, classificazione e diagnosi/);
+  assert.match(html, /Team L2 — Escalation a L3 e apertura dei ticket DevOps/);
+  assert.match(html, /Team L2 — Test in sviluppo/);
+  assert.match(html, /Team L3 e Service Manager — Pacchetto e rilascio in collaudo/);
+  assert.match(html, /SOGEI — Rilascio in validazione/);
   assert.match(html, /Team L2 — Verifica in validazione/);
-  assert.match(html, /CLOSED su DevOps TCS dopo il test in sviluppo/);
+  assert.match(html, /10 · KO in validazione/);
+  assert.match(html, /Team L2 — Produzione e chiusura/);
 });
 
 test("dashboard status and severity badges expose active filter state", () => {
@@ -320,7 +323,7 @@ test("assigned group filters are visible in the quick filters as exclusive butto
     filters: { ...emptyOperationalFilters(), assignedGroups: ["L1"] },
   })));
 
-  assert.match(html, /workboard-quick-filters[\s\S]*aria-label="Filtri per gruppi assegnatari"/);
+  assert.match(html, /workboard-quick-filters[\s\S]*aria-label="Gestione"><span>Gestione<\/span>/);
   assert.match(html, /dashboard-value-badge"[^>]*aria-pressed="true">L1 ·/);
   assert.match(html, /dashboard-value-badge"[^>]*aria-pressed="false">L2 ·/);
 });
@@ -434,7 +437,7 @@ test("ticket detail clearly separates ServiceNow and L2 statuses without a simul
   assert.match(html, /Cosa succede adesso\?/);
   assert.doesNotMatch(html, /SLA DEMO/);
   assert.match(html, /Verifica L2 richiesta/);
-  assert.match(html, /Priorità operativa interna/);
+  assert.doesNotMatch(html, /monitoring-score/);
   assert.doesNotMatch(html, /Azioni workflow L2|transition-button/);
 
   const modalHtml = renderToStaticMarkup(createElement(TicketDetailView, {
@@ -497,7 +500,6 @@ test("configuration page exposes L2 rules, operational priority and ServiceNow S
       nextCheckReminderHours: 2,
       retestOverdueGraceHours: 0,
     },
-    attentionScoreWeights: demoOperationalSummary.configuration.attention_score_weights,
     updatedAt: "2026-11-11T12:00:00.000Z",
   };
   const html = renderToStaticMarkup(createElement(ConfigurationPage, {
@@ -513,26 +515,26 @@ test("configuration page exposes L2 rules, operational priority and ServiceNow S
   assert.match(html, /Ticket senza attività da X ore/);
   assert.match(html, /Azure DevOps/);
   assert.match(html, /URL del progetto Azure DevOps/);
+  assert.equal((html.match(/<span>Area Path<\/span>/g) ?? []).length, 2);
+  assert.equal((html.match(/<span>Iteration Path<\/span>/g) ?? []).length, 2);
   assert.match(html, /AZURE_DEVOPS_PAT/);
   assert.match(html, /Repro Steps · campo DevOps/);
   assert.match(html, /URL base ticket SOGEI/);
-  assert.match(html, /Filtri delle card L1, L2 e L3/);
+  assert.match(html, /<h2 id="management-groups-title">Gestione<\/h2>/);
   assert.match(html, /Gruppo assegnatario/);
   assert.match(html, /Gruppo interno/);
   assert.match(html, /Distributore/);
   assert.match(html, /Valorizzato/);
-  assert.match(html, />OR</);
-  assert.match(html, />AND</);
+  assert.match(html, /Almeno un criterio \(OR\)/);
+  assert.match(html, /Tutti i criteri \(AND\)/);
   for (const group of ["L1", "L2", "L3"]) {
-    for (const field of ["Gruppo assegnatario", "Gruppo interno", "Distributore"]) {
-      assert.ok(html.includes(`aria-label="Operatore ${field} per ${group}"`));
-    }
+    assert.ok(html.includes(`<legend>${group}</legend>`));
   }
   assert.match(html, /numero estratto da/);
   assert.match(html, /Ticket in attesa L3 da X ore/);
   assert.match(html, /Anticipo promemoria prossimo controllo/);
   assert.match(html, /non rappresentano SLA contrattuali/);
-  assert.match(html, /Priorità operativa interna/);
+  assert.doesNotMatch(html, /monitoring-score/);
   assert.match(html, /Non modifica la priorità o la severity ufficiale/);
   assert.match(html, /Azione scaduta/);
   assert.match(html, /Attesa L3/);
@@ -560,7 +562,7 @@ test("ticket detail keeps operational inputs central and puts summaries in the r
   assert.doesNotMatch(html, /Verifica della soluzione/);
   assert.match(html, /Monitoraggio/);
   assert.match(html, /Cosa succede adesso\?/);
-  assert.match(html, /Priorità operativa interna/);
+  assert.doesNotMatch(html, /monitoring-score/);
   const mainColumn = html.split('<aside class="detail-aside">')[0];
   const rightColumn = html.split('<aside class="detail-aside">')[1];
   assert.ok(mainColumn.indexOf("<summary>Timeline") > mainColumn.indexOf("Nota per il prossimo passo"));

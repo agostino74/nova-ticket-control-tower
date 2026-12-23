@@ -97,13 +97,13 @@ test("Azure DevOps creation is reserved per ticket and duplicate requests reuse 
     INSERT INTO tickets (
       sys_id, number, title, description, site, nova_module, function_name, reporter,
       source, opened_at, category, subcategory, environment, impact, urgency, priority, severity,
-      l2_assignee, sla_due_at, l2_monitoring_status, status_since, last_activity_at, created_at, updated_at
+      l2_assignee, l2_monitoring_status, status_since, last_activity_at, created_at, updated_at
     ) VALUES (
       'SN-SYS-1', 'RITM1234567', 'Errore su RITM', 'Descrizione', '', '', '', '',
       'servicenow', ?, '', '', '', '', '1', '2', 'S2',
-      '', ?, 'new', ?, ?, ?, ?
+      '', 'new', ?, ?, ?, ?
     )
-  `).run(...Array.from({ length: 6 }, () => new Date().toISOString()));
+  `).run(...Array.from({ length: 5 }, () => new Date().toISOString()));
   const ticketId = Number(inserted.lastInsertRowid);
 
   let releaseRemoteRequest: ((response: Response) => void) | undefined;
@@ -216,19 +216,28 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
   const db = openDatabase(":memory:");
   seedDatabase(db);
   const ticketId = Number(db.prepare("SELECT id FROM tickets WHERE number = 'INC1004798'").pluck().get());
-  db.prepare("UPDATE tickets SET source = 'servicenow', urgency = '2' WHERE id = ?").run(ticketId);
+  db.prepare("UPDATE tickets SET source = 'servicenow', priority = '2 - High', urgency = '3', impact = '3', contracts_ci = '' WHERE id = ?").run(ticketId);
   const defaults = getDefaultOperationalConfiguration();
   saveOperationalConfiguration(db, {
     ...defaults,
-    azureDevOps: { ...defaults.azureDevOps, projectUrl: "https://dev.azure.com/tcs/nova", tags: "TCS_BASE" },
-    azureDevOpsSogei: { ...defaults.azureDevOps, projectUrl: "https://dev.azure.com/sogei/nova", workItemType: "Sogei Bug" },
+    azureDevOps: { ...defaults.azureDevOps, projectUrl: "https://dev.azure.com/tcs/nova", tags: "TCS_BASE, NOVA_OPERATIVO, NON_IN_GARANZIA" },
+    azureDevOpsSogei: {
+      ...defaults.azureDevOps, projectUrl: "https://dev.azure.com/sogei/nova", workItemType: "Sogei Bug",
+      areaPath: "NOVA\\EXTRA\\ads2020", iterationPath: "NOVA\\sogei\\Presidio_Nova",
+      severityMapping: { ...defaults.azureDevOps.severityMapping, "2": "1 - Critical" },
+    },
   });
   const env = { ...testOperatorEnv, AZURE_DEVOPS_PAT: "tcs-test", AZURE_DEVOPS_SOGEI_PAT: "" };
   let tcsTags = "";
   let sogeiTags = "";
+  let tcsSeverity = "";
+  let sogeiSeverity = "";
   let failPatch = true;
+  let denySogeiCreation = true;
+  let sogeiProject = "nova";
   const calls: string[] = [];
   type Patch = { op: string; path: string; value: string | number };
+  const severityField = "Microsoft.VSTS.Common.Severity";
   let replacementTcsId = 12345;
   const remote: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -238,9 +247,13 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
     assert.equal(new Headers(init?.headers).get("authorization"),
       `Basic ${Buffer.from(`:${target}-test`).toString("base64")}`);
     if (method === "POST" && url.pathname.endsWith("/workitemsbatch")) {
-      const id = target === "sogei" ? 678901 : 12345;
+      const id = target === "sogei" ? 678901 : replacementTcsId;
       assert.deepEqual(JSON.parse(String(init?.body)).ids, [id]);
-      return Response.json({ value: [{ id, fields: { "System.State": target === "sogei" ? "Active" : "Resolved" } }] });
+      return Response.json({ value: [{ id, fields: {
+        "System.State": target === "sogei" ? "Active" : "Resolved",
+        "System.TeamProject": target === "sogei" ? sogeiProject : "nova",
+        "System.Tags": target === "sogei" ? sogeiTags : tcsTags,
+      } }] });
     }
     if (method === "POST" && url.pathname.endsWith("/wiql")) {
       const marker = sogeiTags.split("; ").find((tag) => tag.startsWith("NOVA_"));
@@ -249,15 +262,20 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
     }
     if (method === "GET") {
       return target === "sogei"
-        ? Response.json({ id: 678901, rev: 1, fields: { "System.Tags": sogeiTags } })
-        : Response.json({ id: replacementTcsId, rev: 2, fields: { "System.Tags": `${tcsTags}; MANUALE` } });
+        ? Response.json({ id: 678901, rev: 1, fields: { "System.Tags": sogeiTags, [severityField]: sogeiSeverity } })
+        : Response.json({ id: replacementTcsId, rev: 2, fields: { "System.Tags": `${tcsTags}; MANUALE`, [severityField]: tcsSeverity } });
     }
     const fields = JSON.parse(String(init?.body)) as Patch[];
-    const tags = String(fields.find((field) => field.path === "/fields/System.Tags")?.value);
+    const tagPatch = fields.find((field) => field.path === "/fields/System.Tags");
+    const tags = String(tagPatch?.value);
+    const severity = fields.find((field) => field.path === `/fields/${severityField}`)?.value;
     if (method === "PATCH") {
+      assert.equal(tagPatch?.op, "replace");
       if (target === "sogei") {
-        assert.ok(tags.includes("TCS_12345") && tags.includes("TCS_12346"));
+        assert.ok(tags.includes("TCS_12345"));
+        if (replacementTcsId === 12346) assert.ok(tags.includes("TCS_12346"));
         sogeiTags = tags;
+        if (typeof severity === "string") sogeiSeverity = severity;
         return Response.json({ id: 678901, fields: { "System.Tags": tags } });
       }
       assert.deepEqual(fields[0], { op: "test", path: "/rev", value: 2 });
@@ -266,17 +284,32 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
       assert.ok(tags.includes("SOGEI_678901"));
       if (failPatch) {
         failPatch = false;
-        return new Response(null, { status: 412 });
+        return Response.json({ id: replacementTcsId, fields: { "System.Tags": tags, [severityField]: severity } });
       }
+      tcsTags = tags;
+      if (typeof severity === "string") tcsSeverity = severity;
       return Response.json({ id: replacementTcsId, fields: { "System.Tags": tags } });
     }
     if (target === "tcs") {
+      assert.equal(fields.some(({ path }) => path === "/fields/System.AreaPath" || path === "/fields/System.IterationPath"), false);
       tcsTags = tags;
+      assert.equal(severity, "2 - High");
+      tcsSeverity = "4 - Low";
       return Response.json({ id: replacementTcsId });
     }
     assert.ok(url.pathname.endsWith("/$Sogei%20Bug"));
     assert.ok(tags.includes("TCS_12345"));
+    assert.equal(severity, "1 - Critical");
+    assert.equal(fields.find(({ path }) => path === "/fields/System.AreaPath")?.value, "NOVA\\EXTRA\\ads2020");
+    assert.equal(fields.find(({ path }) => path === "/fields/System.IterationPath")?.value, "NOVA\\sogei\\Presidio_Nova");
+    if (denySogeiCreation) {
+      denySogeiCreation = false;
+      sogeiTags = tags;
+      return Response.json({ message: "Area path denied" }, { status: 403 });
+    }
+    assert.equal(tags, sogeiTags);
     sogeiTags = tags;
+    sogeiSeverity = "4 - Low";
     throw new Error("Connection interrupted after SOGEI created the item");
   };
   const app = express();
@@ -297,6 +330,10 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
     assert.match(missingCredential.error, /AZURE_DEVOPS_SOGEI_PAT/);
     assert.deepEqual(calls, []);
     env.AZURE_DEVOPS_SOGEI_PAT = "sogei-test";
+    const denied = await run();
+    assert.equal(denied.tcs.id, "12345");
+    assert.equal(denied.sogei, null);
+    assert.match(denied.error, /HTTP 403/);
     const partial = await run();
     assert.equal(partial.tcs.id, "12345");
     assert.equal(partial.sogei, null);
@@ -304,14 +341,24 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
     const patchFailure = await run();
     assert.equal(patchFailure.sogei.id, "678901");
     assert.equal(patchFailure.linked, false);
-    assert.match(patchFailure.error, /HTTP 412/);
+    assert.match(patchFailure.error, /Tag mancanti.*SOGEI_678901/);
+    assert.match(tcsTags, /NOVA_[0-9a-f]{8}-/);
     assert.equal(getTicket(db, ticketId)?.sogei_work_item_id, null);
     const linked = await run();
     assert.equal(linked.linked, true);
+    assert.doesNotMatch(tcsTags, /NOVA_[0-9a-f]{8}-/);
+    assert.doesNotMatch(sogeiTags, /NOVA_[0-9a-f]{8}-/);
+    assert.match(tcsTags, /NOVA_OPERATIVO/);
+    assert.match(tcsTags, /MANUALE/);
+    assert.match(tcsTags, /SOGEI_678901/);
+    assert.match(sogeiTags, /TCS_12345/);
+    assert.equal(tcsSeverity, "2 - High");
+    assert.equal(sogeiSeverity, "1 - Critical");
     assert.equal(getTicket(db, ticketId)?.sogei_work_item_id, "678901");
     assert.equal(listTickets(db, {}).find((ticket) => ticket.id === ticketId)?.sogei_work_item_id, "678901");
     assert.deepEqual(await run(), linked);
-    assert.deepEqual(calls, ["tcs POST", "sogei POST", "sogei POST", "sogei GET", "tcs GET", "tcs PATCH", "tcs GET", "tcs PATCH"]);
+    assert.deepEqual(calls, ["tcs POST", "sogei POST", "sogei POST", "sogei POST", "sogei GET",
+      "tcs GET", "tcs PATCH", "tcs GET", "tcs GET", "tcs PATCH", "tcs GET", "sogei GET", "sogei PATCH", "sogei GET"]);
     for (const target of ["tcs", "sogei"]) {
       const response = await fetch(`${baseUrl}/api/devops/${target}/states/refresh`, { method: "POST", headers: { cookie } });
       assert.deepEqual(await response.json(), { updated: 1, failed: 0, failure: null });
@@ -329,7 +376,82 @@ test("paired BUGs recover a lost SOGEI response, preserve TCS tags and publish t
     assert.equal(replacement.linked, true);
     assert.equal(replacement.tcs.id, "12346");
     assert.equal(replacement.sogei.id, "678901");
-    assert.deepEqual(calls, ["tcs POST", "sogei GET", "sogei PATCH", "tcs GET", "tcs PATCH"]);
+    assert.deepEqual(calls, ["tcs POST", "tcs GET", "tcs PATCH", "tcs GET", "sogei GET", "sogei PATCH", "sogei GET"]);
+
+    // Both IDs are visible, but SOGEI is only referenced by the imported field.
+    db.prepare("DELETE FROM ticket_devops_links WHERE ticket_id = ? AND target_key = 'sogei'").run(ticketId);
+    db.prepare("UPDATE tickets SET contracts_ci = ? WHERE id = ?").run("[SOGEI] 678901", ticketId);
+    assert.equal(getTicket(db, ticketId)?.sogei_work_item_id, null);
+    sogeiTags = "TCS_12345";
+    sogeiProject = "altro-progetto";
+    calls.length = 0;
+    const invalidReference = await run();
+    assert.equal(invalidReference.linked, false);
+    assert.match(invalidReference.error, /non è verificabile/);
+    assert.deepEqual(calls, ["sogei POST"]);
+
+    sogeiProject = "nova";
+    calls.length = 0;
+    assert.deepEqual(await run(), replacement);
+    assert.deepEqual(calls, ["sogei POST", "tcs GET", "sogei GET", "sogei PATCH", "sogei GET"]);
+
+    db.prepare("DELETE FROM ticket_devops_links WHERE ticket_id = ? AND target_key = 'sogei'").run(ticketId);
+    sogeiTags = "TCS_12345; INC1004798";
+    const oldMarker = "NOVA_af3a5062-01f4-4165-91cd-118535b1ba5e";
+    db.prepare("UPDATE ticket_devops_links SET correlation_tag = ? WHERE ticket_id = ? AND target_key = 'primary'")
+      .run(oldMarker, ticketId);
+    tcsTags = `TCS_BASE; NOVA_OPERATIVO; ${oldMarker}; INC1004798; MANUALE; IN_GARANZIA`;
+    calls.length = 0;
+    const report = await fetch(`${baseUrl}/api/devops/tags/check`, { method: "POST", headers: { cookie } });
+    assert.equal(report.status, 200);
+    const [check] = await report.json();
+    assert.equal(check.ticketId, ticketId);
+    assert.deepEqual(check.systems, [
+      { system: "TCS", workItemId: "12346", missing: ["SOGEI_678901"], controlTag: oldMarker },
+      { system: "SOGEI", workItemId: "678901", missing: ["SERVICE_NOW", "PRESIDIO_NOVA", "TCS_12346", "NON_IN_GARANZIA"] },
+    ]);
+    assert.deepEqual(calls.sort(), ["sogei POST", "tcs POST"]);
+    const aligned = await fetch(`${baseUrl}/api/tickets/${ticketId}/devops/tags/align`, { method: "POST", headers: { cookie } });
+    assert.equal(aligned.status, 200);
+    assert.deepEqual((await aligned.json()).systems.map(({ missing }: { missing: string[] }) => missing), [[], []]);
+    assert.match(tcsTags, /MANUALE/);
+    assert.match(tcsTags, /NOVA_OPERATIVO/);
+    assert.ok(!tcsTags.includes(oldMarker));
+    assert.ok(tcsTags.split("; ").includes("IN_GARANZIA"));
+    assert.ok(!tcsTags.split("; ").includes("NON_IN_GARANZIA"));
+    assert.ok(sogeiTags.split("; ").includes("NON_IN_GARANZIA"));
+    assert.match(sogeiTags, /TCS_12345/);
+
+    const setServiceNowTag = db.prepare("UPDATE tickets SET tag = ? WHERE id = ?");
+    const tagPath = `${baseUrl}/api/tickets/${ticketId}/devops/tags`;
+    const checkWarranty = async () => (await fetch(tagPath, { headers: { cookie } })).json();
+    const alignWarranty = async () => {
+      const response = await fetch(`${tagPath}/align`, { method: "POST", headers: { cookie } });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    setServiceNowTag.run("NO GAR", ticketId);
+    const noGar = await checkWarranty();
+    assert.deepEqual(noGar.systems[0].missing, ["NON_IN_GARANZIA"]);
+    assert.equal(noGar.systems[0].incorrectWarrantyTag, "IN_GARANZIA");
+    await alignWarranty();
+    assert.ok(tcsTags.split("; ").includes("NON_IN_GARANZIA"));
+    assert.ok(!tcsTags.split("; ").includes("IN_GARANZIA"));
+
+    setServiceNowTag.run("GAR", ticketId);
+    sogeiTags += "; IN_GARANZIA";
+    const gar = await checkWarranty();
+    assert.deepEqual(gar.systems[0].missing, ["IN_GARANZIA"]);
+    assert.deepEqual(gar.systems[1].missing, []);
+    assert.equal(gar.systems[1].incorrectWarrantyTag, "NON_IN_GARANZIA");
+    const consistent = await alignWarranty();
+    assert.ok(consistent.systems.every((system: { missing: string[]; incorrectWarrantyTag?: string }) =>
+      !system.missing.length && !system.incorrectWarrantyTag));
+    for (const tags of [tcsTags, sogeiTags]) {
+      assert.ok(tags.split("; ").includes("IN_GARANZIA"));
+      assert.ok(!tags.split("; ").includes("NON_IN_GARANZIA"));
+    }
+    assert.match(tcsTags, /MANUALE/);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

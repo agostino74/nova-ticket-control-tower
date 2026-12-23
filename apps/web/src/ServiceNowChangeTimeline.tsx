@@ -78,7 +78,9 @@ function filterBatch(
   const terms = search.trim().toLocaleLowerCase("it").split(/\s+/).filter(Boolean);
   const hasSearch = terms.length > 0;
   const changes = batch.changes.filter((change) => {
-    if (type && change.change_type !== type) return false;
+    if (type === "returning" && !(change.change_type === "created" && change.seen_in_earlier_import === true)) return false;
+    if (type === "new" && !(change.change_type === "created" && change.seen_in_earlier_import === false)) return false;
+    if (type === "updated" && change.change_type !== "updated") return false;
     const searchable = [
       change.number,
       change.sys_id,
@@ -113,7 +115,14 @@ export function ServiceNowChangeTimeline({
     .filter((entry): entry is { batch: ServiceNowImportBatch; changes: ServiceNowSnapshotChange[] } =>
       entry.changes !== null), [history, search, type, from, before]);
   const loadedImports = history?.imports ?? [];
-  const newTickets = loadedImports.reduce((total, batch) => total + batch.created_count, 0);
+  const returningCount = (batch: ServiceNowImportBatch) => batch.changes.filter(
+    (change) => change.change_type === "created" && change.seen_in_earlier_import === true,
+  ).length;
+  const newCount = (batch: ServiceNowImportBatch) => batch.changes.filter(
+    (change) => change.change_type === "created" && change.seen_in_earlier_import === false,
+  ).length;
+  const newTickets = loadedImports.reduce((total, batch) => total + newCount(batch), 0);
+  const returningTickets = loadedImports.reduce((total, batch) => total + returningCount(batch), 0);
   const changedTickets = loadedImports.reduce((total, batch) => total + batch.changed_count, 0);
 
   return (
@@ -129,7 +138,8 @@ export function ServiceNowChangeTimeline({
 
       <div className="import-history-summary">
         <article><span>Importazioni caricate sul totale</span><strong>{loadedImports.length} / {history?.total ?? "—"}</strong></article>
-        <article><span>Nuove presenze rispetto all’importazione precedente</span><strong>{newTickets}</strong></article>
+        <article><span>Ticket al primo import</span><strong>{newTickets}</strong></article>
+        <article><span>Ticket già noti, ricomparsi</span><strong>{returningTickets}</strong></article>
         <article><span>Ticket con variazioni, sommati per importazione</span><strong>{changedTickets}</strong></article>
       </div>
 
@@ -142,7 +152,8 @@ export function ServiceNowChangeTimeline({
           Tipo variazione
           <select value={type} onChange={(event) => setType(event.currentTarget.value)}>
             <option value="">Tutte</option>
-            <option value="created">Nuove presenze</option>
+            <option value="new">Al primo import</option>
+            <option value="returning">Già noti, ricomparsi</option>
             <option value="updated">Ticket con variazioni</option>
           </select>
         </label>
@@ -175,7 +186,8 @@ export function ServiceNowChangeTimeline({
               </div>
               <div className="import-history-badges">
                 <span>{batch.record_count} ticket acquisiti</span>
-                <span className="change-badge change-badge-created">{batch.created_count} assenti nell’importazione precedente</span>
+                <span className="change-badge change-badge-created">{newCount(batch)} al primo import</span>
+                <span className="change-badge change-badge-updated">{returningCount(batch)} già noti, assenti dall’import precedente</span>
                 <span className="change-badge change-badge-updated">{batch.changed_count} con variazioni rispetto alla precedente</span>
               </div>
             </header>
@@ -188,11 +200,15 @@ export function ServiceNowChangeTimeline({
                     <summary>
                       <strong>{group.number}</strong>
                       <span className={`change-badge change-badge-${group.changeType}`}>
-                        {group.changeType === "created" ? "Nuova presenza" : `${group.changes.length} campi modificati`}
+                        {group.changeType === "created"
+                          ? group.changes[0].seen_in_earlier_import ? "Già noto, ricomparso" : "Primo import"
+                          : `${group.changes.length} campi modificati`}
                       </span>
                     </summary>
                     {group.changeType === "created" ? (
-                      <p className="import-history-created">Ticket presente in questa importazione e assente nella precedente.</p>
+                      <p className="import-history-created">{group.changes[0].seen_in_earlier_import
+                        ? "Ticket già acquisito in passato e assente dall’importazione precedente."
+                        : "Prima presenza del ticket nella cronologia delle importazioni."}</p>
                     ) : (
                       <ul>
                         {group.changes.map((change) => (

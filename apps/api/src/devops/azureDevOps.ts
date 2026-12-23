@@ -1,6 +1,6 @@
 import type { AzureDevOpsConfiguration, Ticket } from "@nova/shared";
 
-type AzureDevOpsTicket = Pick<Ticket, "title" | "description" | "urgency" | "number">;
+type AzureDevOpsTicket = Pick<Ticket, "title" | "description" | "priority" | "number">;
 
 export class AzureDevOpsError extends Error {
   constructor(message: string, readonly outcomeUnknown = false) {
@@ -21,19 +21,28 @@ function toReproSteps(description: string): string {
   return `<div>${description.split(/\r?\n/).map(escapeHtml).join("<br/>")}</div>`;
 }
 
-function getSeverity(ticket: AzureDevOpsTicket, configuration: AzureDevOpsConfiguration): string {
-  const urgency = ticket.urgency.trim().match(/^([1-4])(?:\b|$)/)?.[1];
-  if (urgency === "1" || urgency === "2" || urgency === "3" || urgency === "4") {
-    return configuration.severityMapping[urgency];
+export function getAzureDevOpsSeverity(ticket: Pick<Ticket, "priority">, configuration: AzureDevOpsConfiguration): string {
+  const priority = ticket.priority.trim().match(/^([1-4])\b/)?.[1];
+  if (priority === "1" || priority === "2" || priority === "3" || priority === "4") {
+    return configuration.severityMapping[priority];
   }
-  throw new AzureDevOpsError("Il campo Urgenza di ServiceNow deve essere 1, 2, 3 o 4 per valorizzare Severity.");
+  throw new AzureDevOpsError("Il campo Priorità di ServiceNow deve essere 1, 2, 3 o 4 per valorizzare Severity.");
 }
 
-function getTags(ticket: AzureDevOpsTicket, configuredTags: string): string {
+export const DEFAULT_WARRANTY_TAG = "NON_IN_GARANZIA";
+export type DevOpsWarrantyTag = typeof DEFAULT_WARRANTY_TAG | "IN_GARANZIA";
+
+export function isWarrantyTag(tag: string): boolean {
+  const normalized = tag.trim().toUpperCase();
+  return normalized === DEFAULT_WARRANTY_TAG || normalized === "IN_GARANZIA";
+}
+
+function getTags(ticket: AzureDevOpsTicket, configuredTags: string, systemTags: boolean): string {
   const tags = [
     ...configuredTags.split(/[,\n]+/).map((tag) => tag.trim()).filter(Boolean),
     ticket.number,
   ];
+  if (systemTags && !tags.some(isWarrantyTag)) tags.push(DEFAULT_WARRANTY_TAG);
   return [...new Set(tags)].join("; ");
 }
 
@@ -101,7 +110,7 @@ export async function createAzureDevOpsWorkItem(
   extraTags: string[] = [],
   correlationTag?: string,
 ): Promise<{ id: number; url: string }> {
-  const severity = getSeverity(ticket, configuration);
+  const severity = getAzureDevOpsSeverity(ticket, configuration);
   const projectUrl = configuration.projectUrl.endsWith("/")
     ? configuration.projectUrl
     : `${configuration.projectUrl}/`;
@@ -113,10 +122,17 @@ export async function createAzureDevOpsWorkItem(
     { op: "add", path: `/fields/${configuration.fieldMappings.title}`, value: ticket.title },
     { op: "add", path: `/fields/${configuration.fieldMappings.reproSteps}`, value: toReproSteps(ticket.description) },
     { op: "add", path: `/fields/${configuration.fieldMappings.severity}`, value: severity },
-    { op: "add", path: `/fields/${configuration.fieldMappings.tags}`, value: getTags(ticket, configuredTags) },
+    { op: "add", path: `/fields/${configuration.fieldMappings.tags}`, value: getTags(ticket, configuredTags, usesSystemTags) },
   ];
-  if (!usesSystemTags && extraTags.length) {
-    fields.push({ op: "add", path: "/fields/System.Tags", value: getTags(ticket, extraTags.join(",")) });
+  if (configuration.areaPath?.trim()) {
+    fields.push({ op: "add", path: "/fields/System.AreaPath", value: configuration.areaPath.trim() });
+  }
+  if (configuration.iterationPath?.trim()) {
+    fields.push({ op: "add", path: "/fields/System.IterationPath", value: configuration.iterationPath.trim() });
+  }
+  if (!usesSystemTags) {
+    const warrantyTags = configuration.tags.split(/[,\n]+/).filter(isWarrantyTag);
+    fields.push({ op: "add", path: "/fields/System.Tags", value: getTags(ticket, [...warrantyTags, ...extraTags].join(","), true) });
   }
 
   let response: Response;
@@ -217,20 +233,22 @@ export async function readAzureDevOpsStates(projectUrl: string, ids: number[], t
   return states;
 }
 
-export async function inspectOmittedWorkItems(projectUrl: string, ids: number[], token: string, request: typeof fetch) {
-  const results = new Map<number, { fields?: Record<string, unknown>; reason?: string; missing?: boolean }>();
+export async function inspectOmittedWorkItems(
+  projectUrl: string, ids: number[], token: string, request: typeof fetch, fields = ["System.State", "System.TeamProject"],
+) {
+  const results = new Map<number, { fields?: Record<string, unknown>; reason?: string; missing?: boolean; recycled?: boolean }>();
   const unique = [...new Set(ids)];
   for (let offset = 0; offset < unique.length; offset += 8) {
     await Promise.all(unique.slice(offset, offset + 8).map(async (id) => {
       try {
         const url = workItemApiUrl(projectUrl, id);
-        url.searchParams.set("fields", "System.State,System.TeamProject");
+        url.searchParams.set("fields", fields.join(","));
         const response = await request(url, {
-          headers: workItemHeaders(token), redirect: "error", signal: AbortSignal.timeout(10_000),
+          headers: workItemHeaders(token), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
         });
         if (response.status === 404) {
           const inRecycleBin = await isInRecycleBin(projectUrl, id, token, request);
-          results.set(id, { missing: true, reason: inRecycleBin
+          results.set(id, { missing: true, recycled: inRecycleBin, reason: inRecycleBin
             ? "Eliminazione confermata nel cestino Azure DevOps."
             : "HTTP 404: BUG non disponibile per l’account del PAT." });
         } else if (response.status === 403 || response.status === 401) {
@@ -254,7 +272,7 @@ async function isInRecycleBin(projectUrl: string, id: number, token: string, req
   try {
     const url = new URL(`_apis/wit/recyclebin/${id}?api-version=7.1`, `${projectUrl.replace(/\/+$/, "")}/`);
     const response = await request(url, {
-      headers: workItemHeaders(token), redirect: "error", signal: AbortSignal.timeout(5_000),
+      headers: workItemHeaders(token), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5_000),
     });
     if (!response.ok) return false;
     const item = await response.json() as { id?: number };
@@ -263,24 +281,33 @@ async function isInRecycleBin(projectUrl: string, id: number, token: string, req
     return false;
   }
 }
-function parseTags(value: unknown): string[] {
+export function parseTags(value: unknown): string[] {
   if (value == null) return [];
   if (typeof value !== "string") throw new AzureDevOpsError("Formato dei tag Azure DevOps non valido.");
   return value.split(";").map((tag) => tag.trim()).filter(Boolean);
 }
 
-async function readWorkItem(config: AzureDevOpsConfiguration, id: string | number, token: string, request: typeof fetch) {
-  const response = await request(workItemApiUrl(config.projectUrl, id), {
+interface AttachmentRelation {
+  rel: "AttachedFile";
+  url: string;
+  attributes: { comment: string };
+}
+
+export async function readAzureDevOpsWorkItem(config: AzureDevOpsConfiguration, id: string | number, token: string, request: typeof fetch, includeRelations = false) {
+  const url = workItemApiUrl(config.projectUrl, id);
+  if (includeRelations) url.searchParams.set("$expand", "Relations");
+  const response = await request(url, {
     headers: workItemHeaders(token),
+    cache: "no-store",
     signal: AbortSignal.timeout(30_000),
     redirect: "error",
   });
   if (!response.ok) throw new AzureDevOpsError(`Lettura del work item ${id} rifiutata (HTTP ${response.status}).`);
-  const item = await response.json() as { id?: number; rev?: number; fields?: Record<string, unknown> };
-  if (getWorkItemId(item) !== Number(id) || !Number.isSafeInteger(item.rev) || !item.fields) {
+  const item = await response.json() as { id?: number; rev?: number; fields?: Record<string, unknown>; relations?: AttachmentRelation[] };
+  if (getWorkItemId(item) !== Number(id) || typeof item.rev !== "number" || !Number.isSafeInteger(item.rev) || !item.fields) {
     throw new AzureDevOpsError(`Risposta non valida durante la lettura del work item ${id}.`);
   }
-  return { rev: item.rev, tags: parseTags(item.fields["System.Tags"]) };
+  return { rev: item.rev, fields: item.fields, relations: item.relations ?? [] };
 }
 
 export async function recoverAzureDevOpsWorkItem(
@@ -288,29 +315,103 @@ export async function recoverAzureDevOpsWorkItem(
 ) {
   const id = await findCreatedWorkItem(token, request, `${config.projectUrl.replace(/\/+$/, "")}/`, correlationTag);
   if (id === null) return null;
-  const item = await readWorkItem(config, id, token, request);
-  return item.tags.includes(correlationTag) ? { id, url: browserWorkItemUrl(config.projectUrl, id) } : null;
+  const { fields } = await readAzureDevOpsWorkItem(config, id, token, request);
+  return parseTags(fields["System.Tags"]).includes(correlationTag) ? { id, url: browserWorkItemUrl(config.projectUrl, id) } : null;
 }
 
-export async function addAzureDevOpsTag(
-  config: AzureDevOpsConfiguration, id: string, tag: string, token: string, request: typeof fetch,
+export async function patchAzureDevOpsWorkItem(
+  config: AzureDevOpsConfiguration, id: string | number, rev: number,
+  changes: Array<{ op: "add" | "replace"; path: string; value: string | AttachmentRelation }>, token: string, request: typeof fetch,
 ): Promise<void> {
-  const item = await readWorkItem(config, id, token, request);
-  if (item.tags.includes(tag)) return;
   const response = await request(workItemApiUrl(config.projectUrl, id), {
     method: "PATCH",
     headers: { ...workItemHeaders(token), "Content-Type": "application/json-patch+json" },
-    body: JSON.stringify([
-      { op: "test", path: "/rev", value: item.rev },
-      { op: "add", path: "/fields/System.Tags", value: [...item.tags, tag].join("; ") },
-    ]),
+    body: JSON.stringify([{ op: "test", path: "/rev", value: rev }, ...changes]),
     signal: AbortSignal.timeout(30_000),
     redirect: "error",
   });
-  if (!response.ok) throw new AzureDevOpsError(`Aggiornamento tag del work item ${id} rifiutato (HTTP ${response.status}).`);
-  const updated = await response.json().catch(() => null) as { fields?: Record<string, unknown> } | null;
-  if (!parseTags(updated?.fields?.["System.Tags"]).includes(tag)) {
-    const confirmed = await readWorkItem(config, id, token, request);
-    if (!confirmed.tags.includes(tag)) throw new AzureDevOpsError(`Il tag ${tag} non risulta salvato sul work item ${id}.`);
+  if (!response.ok) throw new AzureDevOpsError(`Aggiornamento del work item ${id} rifiutato (HTTP ${response.status}).`);
+}
+
+export async function attachAzureDevOpsImages(
+  config: AzureDevOpsConfiguration, id: string, images: Array<{ id: string; name: string; data: Buffer }>,
+  token: string, request: typeof fetch,
+): Promise<void> {
+  if (!images.length) return;
+  const item = await readAzureDevOpsWorkItem(config, id, token, request, true);
+  const base = `${config.projectUrl.replace(/\/+$/, "")}/`;
+  const marker = (imageId: string) => `Immagine NOVA ${imageId}`;
+  const linked = (relations: AttachmentRelation[], imageId: string) =>
+    relations.some((relation) => relation.rel === "AttachedFile" && relation.attributes?.comment === marker(imageId));
+  const changes = [];
+  for (const image of images) {
+    if (linked(item.relations, image.id)) continue;
+    const url = new URL("_apis/wit/attachments?api-version=7.1", base);
+    url.searchParams.set("fileName", image.name);
+    const response = await request(url, {
+      method: "POST",
+      headers: { ...workItemHeaders(token), "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(image.data),
+      signal: AbortSignal.timeout(30_000),
+      redirect: "error",
+    });
+    if (!response.ok) throw new AzureDevOpsError(`Caricamento immagine rifiutato (HTTP ${response.status}).`);
+    const attachment = await response.json() as { id?: string };
+    if (typeof attachment?.id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(attachment.id)) {
+      throw new AzureDevOpsError("Identificativo allegato Azure DevOps non valido.");
+    }
+    const relation: AttachmentRelation = {
+      rel: "AttachedFile",
+      url: new URL(`../_apis/wit/attachments/${attachment.id}`, base).toString(),
+      attributes: { comment: marker(image.id) },
+    };
+    changes.push({ op: "add" as const, path: "/relations/-", value: relation });
+  }
+  if (!changes.length) return;
+  await patchAzureDevOpsWorkItem(config, id, item.rev, changes, token, request);
+  const confirmed = await readAzureDevOpsWorkItem(config, id, token, request, true);
+  if (images.some(({ id }) => !linked(confirmed.relations, id))) {
+    throw new AzureDevOpsError("Azure DevOps non ha confermato tutti gli allegati.");
+  }
+}
+
+export async function alignAzureDevOpsWorkItem(
+  config: AzureDevOpsConfiguration, id: string, tags: string[], token: string, request: typeof fetch,
+  { correlationTag, severity, warrantyTag, clearWarrantyTags = false }: {
+    correlationTag?: string | null; severity?: string; warrantyTag?: DevOpsWarrantyTag; clearWarrantyTags?: boolean;
+  } = {},
+): Promise<void> {
+  const item = await readAzureDevOpsWorkItem(config, id, token, request);
+  const existingTags = parseTags(item.fields["System.Tags"]);
+  const expectedTags = warrantyTag ? [...tags.filter((tag) => !isWarrantyTag(tag)), warrantyTag] : tags;
+  const missing = (existing: string[]) => expectedTags.filter((tag) =>
+    !existing.some((value) => value.toUpperCase() === tag.toUpperCase() || (!warrantyTag && isWarrantyTag(tag) && isWarrantyTag(value))));
+  const additions = missing(existingTags);
+  const isCorrelationTag = (tag: string) => tag.toUpperCase() === correlationTag?.toUpperCase();
+  const isIncorrectWarranty = (tag: string) => clearWarrantyTags ? isWarrantyTag(tag)
+    : Boolean(warrantyTag && isWarrantyTag(tag) && tag.toUpperCase() !== warrantyTag);
+  const retained = existingTags.filter((tag) => !isCorrelationTag(tag) && !isIncorrectWarranty(tag));
+  const severityField = config.fieldMappings.severity;
+  const patch: Array<{ op: "add" | "replace"; path: string; value: string }> = [];
+  if (additions.length || retained.length !== existingTags.length) {
+    patch.push({ op: existingTags.length ? "replace" : "add", path: "/fields/System.Tags", value: [...retained, ...additions].join("; ") });
+  }
+  if (severity !== undefined && item.fields[severityField] !== severity) {
+    patch.push({ op: "add", path: `/fields/${severityField}`, value: severity });
+  }
+  if (!patch.length) return;
+  await patchAzureDevOpsWorkItem(config, id, item.rev, patch, token, request);
+  const confirmed = await readAzureDevOpsWorkItem(config, id, token, request);
+  const confirmedTags = parseTags(confirmed.fields["System.Tags"]);
+  const remaining = missing(confirmedTags);
+  if (remaining.length) throw new AzureDevOpsError(`Tag mancanti sul work item ${id}: ${remaining.join(", ")}.`);
+  if (confirmedTags.some(isCorrelationTag)) {
+    throw new AzureDevOpsError(`Il tag di controllo è ancora presente sul work item ${id}.`);
+  }
+  if (confirmedTags.some(isIncorrectWarranty)) {
+    throw new AzureDevOpsError(`Tag di garanzia non allineati sul work item ${id}. Valore atteso: ${warrantyTag}.`);
+  }
+  if (severity !== undefined && confirmed.fields[severityField] !== severity) {
+    throw new AzureDevOpsError(`Severity non confermata sul work item ${id}. Valore atteso: ${severity}.`);
   }
 }

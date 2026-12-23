@@ -1,5 +1,4 @@
 import type Database from "better-sqlite3";
-import { getSlaDueAt } from "../config/sla";
 
 function ago(hours: number): string {
   return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
@@ -92,12 +91,12 @@ function seedClosedHistoryDemos(db: Database.Database): void {
     INSERT INTO tickets (
       sys_id, number, title, description, site, nova_module, function_name, reporter,
       opened_at, category, subcategory, environment, impact, urgency, priority, severity,
-      l2_assignee, l3_group, ado_id, sla_due_at, servicenow_status, l2_monitoring_status,
+      l2_assignee, l3_group, ado_id, servicenow_status, l2_monitoring_status,
       status_since, last_activity_at, created_at, updated_at
     ) VALUES (
       @sys_id, @number, @title, @description, 'DEMO', @nova_module, @function_name, 'Segnalante DEMO',
       @opened_at, @category, @subcategory, 'Collaudo', 'Medio', 'Media', '2 - High', @severity,
-      @l2_assignee, @l3_group, @ado_id, @sla_due_at, 'Closed', 'closed',
+      @l2_assignee, @l3_group, @ado_id, 'Closed', 'closed',
       @closed_at, @closed_at, @opened_at, @closed_at
     )
   `);
@@ -130,7 +129,6 @@ function seedClosedHistoryDemos(db: Database.Database): void {
         l2_assignee: fixture.assignee,
         l3_group: fixture.l3Group,
         ado_id: fixture.adoId,
-        sla_due_at: getSlaDueAt(openedAt.toISOString(), "2 - High"),
         closed_at: closedAt.toISOString(),
       });
       const ticketId = Number(result.lastInsertRowid);
@@ -191,7 +189,6 @@ function refreshExistingDemoFixtures(db: Database.Database): void {
       fields: {
         l2_assignee: "Agostino Di Meglio",
         opened_at: ago(20),
-        sla_due_at: getSlaDueAt(ago(20), "3 - Moderate"),
       },
     },
     { number: "INC1004836", fields: { l2_assignee: "Agostino Di Meglio" } },
@@ -273,13 +270,13 @@ export function seedDatabase(db: Database.Database): void {
       sys_id, number, title, description, site, nova_module, function_name, reporter,
       opened_at, category, subcategory, environment, impact, urgency, priority, severity,
       l2_assignee, l3_group, escalated_at, ado_id, release, next_action, next_action_owner,
-      next_check_at, sla_due_at, servicenow_status, l2_monitoring_status, status_since,
+      next_check_at, servicenow_status, l2_monitoring_status, status_since,
       last_activity_at, created_at, updated_at
     ) VALUES (
       @sys_id, @number, @title, @description, @site, @nova_module, @function_name, @reporter,
       @opened_at, @category, @subcategory, @environment, @impact, @urgency, @priority, @severity,
       @l2_assignee, @l3_group, @escalated_at, @ado_id, @release, @next_action, @next_action_owner,
-      @next_check_at, @sla_due_at, @servicenow_status, @l2_monitoring_status, @status_since,
+      @next_check_at, @servicenow_status, @l2_monitoring_status, @status_since,
       @last_activity_at, @created_at, @updated_at
     )
   `);
@@ -323,7 +320,6 @@ export function seedDatabase(db: Database.Database): void {
         next_action,
         next_action_owner,
         next_check_at: nextCheckHours === null ? null : future(Number(nextCheckHours)),
-        sla_due_at: getSlaDueAt(opened_at, priority),
         servicenow_status: servicenowStatus,
         l2_monitoring_status: l2MonitoringStatus,
         status_since,

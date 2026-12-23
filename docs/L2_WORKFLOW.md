@@ -23,4 +23,4 @@ Il requisito di verifica OK si applica alla chiusura manuale L2. Durante l'impor
 
 La timeline registra attività, transizioni e verifiche in ordine cronologico. Gli eventi sono append-only. Le modifiche di prossima azione, responsabile e prossimo controllo sono registrate come attività; la data di ultima attività viene aggiornata quando avvengono modifiche operative. Gli esiti delle verifiche rimangono consultabili anche dopo una successiva transizione.
 
-Il backend calcola TRRA e TROI per i ticket importati usando i cambi di stato e gruppo osservati. Le soglie dipendono dal profilo e dal calendario configurati in **Impostazioni → Monitoraggio**. [Lettura degli SLA nel manuale utente](MANUALE_UTENTE.md#4-leggere-gli-sla)
+Il backend calcola TRRA e TROI per i ticket importati usando i cambi di stato e gruppo osservati. Le soglie sono configurate per priorità e indicatore, mentre profilo e calendario determinano il conteggio del tempo. [Lettura degli SLA nel manuale utente](MANUALE_UTENTE.md#4-leggere-gli-sla)

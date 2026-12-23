@@ -8,7 +8,6 @@ import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
 import { loginTestOperator, testOperatorEnv } from "../testOperatorSession";
-import { MONITORING_CONFIG } from "../config/sla";
 import { getDefaultOperationalConfiguration } from "../config/operational";
 
 const DEFAULT_OPERATIONAL_CONFIG = getDefaultOperationalConfiguration();
@@ -97,30 +96,6 @@ test("inactivity uses last_activity_at rather than status_since", async () => {
   assert.equal((await getTicket(2)).monitoring_flags.inactive_ticket, false);
 });
 
-test("legacy timestamps no longer produce a simulated SLA risk or breach", async () => {
-  const targetHours = MONITORING_CONFIG.slaTargetHours.Medium;
-  updateTicket(3, {
-    priority: "3 - Moderate",
-    opened_at: hoursAgo(targetHours * 0.85),
-    servicenow_status: "Resolved",
-  });
-  updateTicket(4, {
-    priority: "3 - Moderate",
-    opened_at: hoursAgo(targetHours + 6),
-  });
-
-  const atRisk = await getTicket(3);
-  const breached = await getTicket(4);
-  assert.equal(atRisk.monitoring_flags.sla_at_risk, false);
-  assert.equal(atRisk.monitoring_flags.sla_breached, false);
-  assert.equal(atRisk.sla_metrics.configured, false);
-  assert.equal(atRisk.sla_metrics.remaining_hours, null);
-  assert.equal(atRisk.servicenow_status, "Resolved");
-  assert.equal(breached.monitoring_flags.sla_breached, false);
-  assert.equal(breached.monitoring_flags.sla_at_risk, false);
-  assert.equal(breached.sla_metrics.remaining_hours, null);
-});
-
 test("status-based flags identify L3, L2 verification, retest today, and KO", async () => {
   updateTicket(5, { l2_monitoring_status: "escalated_l3" });
   updateTicket(6, { l2_monitoring_status: "awaiting_l2_verification" });
@@ -141,7 +116,7 @@ test("status-based flags identify L3, L2 verification, retest today, and KO", as
   assert.equal((await getTicket(12)).monitoring_flags.verification_failed, true);
 });
 
-test("multiple flags combine into a transparent score and reasons without changing official status", async () => {
+test("multiple flags explain attention reasons without changing official status", async () => {
   updateTicket(9, {
     l2_monitoring_status: "escalated_l3",
     last_activity_at: hoursAgo(DEFAULT_OPERATIONAL_CONFIG.thresholds.inactiveAfterHours + 2),
@@ -155,13 +130,12 @@ test("multiple flags combine into a transparent score and reasons without changi
   assert.equal(ticket.monitoring_flags.waiting_l3, true);
   assert.equal(ticket.monitoring_flags.action_overdue, true);
   assert.equal(ticket.monitoring_flags.inactive_ticket, true);
-  assert.equal(ticket.operational_attention_score, 80);
   assert.deepEqual(ticket.attention_reasons, ["Azione scaduta", "Ticket inattivo", "Attesa risposta L3"]);
   const unchangedStatus = db.prepare("SELECT servicenow_status FROM tickets WHERE id = 9").get() as { servicenow_status: string };
   assert.equal(unchangedStatus.servicenow_status, "Resolved");
 });
 
-test("attention endpoint orders scored open tickets and applies all requested filters", async () => {
+test("attention endpoint returns open tickets requiring attention and applies all requested filters", async () => {
   updateTicket(9, {
     l2_monitoring_status: "escalated_l3",
     severity: "S2",
@@ -171,7 +145,6 @@ test("attention endpoint orders scored open tickets and applies all requested fi
   });
   updateTicket(3, {
     priority: "3 - Moderate",
-    opened_at: hoursAgo(MONITORING_CONFIG.slaTargetHours.Medium * 0.85),
     severity: "S1",
     l2_assignee: "G. Ferri",
     last_activity_at: hoursAgo(DEFAULT_OPERATIONAL_CONFIG.thresholds.inactiveAfterHours + 1),
@@ -180,9 +153,6 @@ test("attention endpoint orders scored open tickets and applies all requested fi
   const { response, data } = await request<MonitoredTicket[]>("/api/tickets/attention");
   assert.equal(response.status, 200);
   assert.ok(data.length >= 2);
-  assert.ok(data.every((ticket, index) =>
-    index === 0 || data[index - 1].operational_attention_score >= ticket.operational_attention_score));
-  assert.equal(data[0].id, 9);
 
   const filtered = await request<MonitoredTicket[]>(
     "/api/tickets/attention?l2_assignee=L.%20Rinaldi&l2_monitoring_status=escalated_l3&severity=S2&monitoring_flag=waiting_l3",
@@ -193,15 +163,13 @@ test("attention endpoint orders scored open tickets and applies all requested fi
   assert.equal(invalidFlag.response.status, 400);
 });
 
-test("dashboard summary aggregates all active monitoring flags and declares DEMO thresholds", async () => {
+test("dashboard summary aggregates all active monitoring flags and reports operational thresholds", async () => {
   updateTicket(1, { last_activity_at: hoursAgo(DEFAULT_OPERATIONAL_CONFIG.thresholds.inactiveAfterHours + 2) });
   updateTicket(3, {
     priority: "3 - Moderate",
-    opened_at: hoursAgo(MONITORING_CONFIG.slaTargetHours.Medium * 0.85),
   });
   updateTicket(4, {
     priority: "3 - Moderate",
-    opened_at: hoursAgo(MONITORING_CONFIG.slaTargetHours.Medium + 2),
   });
   updateTicket(5, { l2_monitoring_status: "escalated_l3" });
   updateTicket(6, { l2_monitoring_status: "awaiting_l2_verification" });
@@ -217,10 +185,7 @@ test("dashboard summary aggregates all active monitoring flags and declares DEMO
 
   const { response, data } = await request<OperationalSummary>("/api/dashboard/summary");
   assert.equal(response.status, 200);
-  assert.equal(data.monitoring_mode, "DEMO");
   assert.equal(data.configuration.inactive_after_hours, DEFAULT_OPERATIONAL_CONFIG.thresholds.inactiveAfterHours);
-  assert.equal(data.configuration.sla_risk_threshold_percent, MONITORING_CONFIG.slaRiskThresholdPercent);
-  assert.equal(data.configuration.attention_score_weights.action_overdue, 40);
   assert.equal(data.action_overdue, 1);
   assert.equal(data.action_missing, 1);
   assert.equal(data.planning_incomplete, 1);
@@ -229,11 +194,9 @@ test("dashboard summary aggregates all active monitoring flags and declares DEMO
   assert.equal(data.retest_due_today, 1);
   assert.equal(data.verification_failed, 1);
   assert.equal(data.inactive_ticket, 2);
-  assert.equal(data.sla_demo_at_risk, 0);
-  assert.equal(data.sla_demo_breached, 0);
 });
 
-test("operational configuration updates thresholds and score weights and exposes SLA settings", async () => {
+test("operational configuration updates thresholds and exposes SLA settings", async () => {
   type ConfigurationResponse = {
     configuration: {
       thresholds: {
@@ -243,8 +206,7 @@ test("operational configuration updates thresholds and score weights and exposes
         nextCheckReminderHours: number;
         retestOverdueGraceHours: number;
       };
-      attentionScoreWeights: Record<string, number>;
-      serviceSla: { profile: string; queueOrder: string };
+      serviceSla: { profile: string };
       updatedAt: string | null;
     };
     history: Array<{
@@ -258,7 +220,6 @@ test("operational configuration updates thresholds and score weights and exposes
   assert.equal(initialResponse.status, 200);
   assert.equal(initial.configuration.thresholds.inactiveAfterHours, 24);
   assert.equal(initial.configuration.serviceSla.profile, "unconfirmed");
-  assert.equal(initial.configuration.serviceSla.queueOrder, "existing");
 
   const draft = {
     serviceSla: { ...initial.configuration.serviceSla, profile: "standard", workStart: "09:00", workEnd: "18:00" },
@@ -266,10 +227,6 @@ test("operational configuration updates thresholds and score weights and exposes
       ...initial.configuration.thresholds,
       waitingL3AfterHours: 2,
       nextCheckReminderHours: 3,
-    },
-    attentionScoreWeights: {
-      ...initial.configuration.attentionScoreWeights,
-      waiting_l3: 27,
     },
   };
   const { response: saveResponse, data: saved } = await request<ConfigurationResponse>(
@@ -289,17 +246,6 @@ test("operational configuration updates thresholds and score weights and exposes
   });
   const waitingL3 = await getTicket(5);
   assert.equal(waitingL3.monitoring_flags.waiting_l3, true);
-  assert.equal(waitingL3.operational_attention_score, 27);
-
-  const zeroWeightDraft = {
-    ...draft,
-    attentionScoreWeights: { ...draft.attentionScoreWeights, waiting_l3: 0 },
-  };
-  await request("/api/configuration/operational", "PUT", zeroWeightDraft);
-  const { data: zeroWeightQueue } = await request<MonitoredTicket[]>(
-    "/api/tickets/attention?monitoring_flag=waiting_l3",
-  );
-  assert.ok(zeroWeightQueue.some((ticket) => ticket.id === 5 && ticket.operational_attention_score === 0));
 
   updateTicket(7, { l2_monitoring_status: "retest_planned", next_check_at: hoursAgo(1) });
   assert.equal((await getTicket(7)).monitoring_flags.retest_overdue, true);

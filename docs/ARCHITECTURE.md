@@ -21,7 +21,7 @@ SQLite (better-sqlite3)
 
 Lo stato ServiceNow (`servicenow_status`) riporta lo stato del sistema di origine. Lo stato operativo L2 (`l2_monitoring_status`) segue il workflow locale. Il database può contenere dati demo e dati acquisiti da ServiceNow con import espliciti.
 
-Gli SLA in `apps/api/config/monitoring.demo.json` sono esclusivamente DEMO e read-only nell'interfaccia. Le soglie e i pesi di attenzione sono invece regole operative interne L2, inizializzate da `apps/api/config/operational.demo.json` e poi persistite in SQLite (`application_configuration`); ogni modifica salva i valori precedenti e nuovi in `configuration_events`. La priorità interna è la somma deterministica dei pesi dei flag attivi e non modifica priorità o severity ServiceNow. I limiti validati e mostrati all'operatore sono 0–720 ore per le soglie di attesa/inattività/retest, 0–168 ore per l'anticipo promemoria e 0–1000 punti per ciascun peso.
+Il calcolo SLA effettivo è ricostruito dal backend tramite `apps/api/src/tickets/serviceSla.ts`, usando le variazioni osservate negli import ServiceNow e le soglie TRRA/TROI configurate per priorità in SQLite (`application_configuration`). Le soglie operative per attese, inattività e retest sono regole interne L2 separate. Le priorità interne sono regole configurabili in Monitoraggio e determinano i raggruppamenti della coda.
 
 La chiusura manuale L2 richiede una verifica documentata con esito OK. L'API salva attività, verifiche e transizioni insieme agli eventi correlati. L'import XLSX registra anche eventuali chiusure e riaperture dichiarate da ServiceNow con eventi dedicati. Vedi [Workflow operativo L2](L2_WORKFLOW.md).
 

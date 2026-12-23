@@ -36,7 +36,6 @@ test("demo data covers the dashboard monitoring scenarios and preserves other as
   assert.equal(waitingL2.monitoring_flags.waiting_l2_verification, true);
   assert.equal(retestToday.monitoring_flags.retest_due_today, true);
   assert.equal(verificationKo.monitoring_flags.verification_failed, true);
-  assert.equal(regular.operational_attention_score, 0);
   assert.equal(regular.l2_assignee, "G. Ferri");
 
   const assignedToDemo = listTickets(db, {}).filter((ticket) => ticket.l2_assignee === "Agostino Di Meglio");

@@ -37,6 +37,8 @@ test("the entire API requires an operator session while health and login remain 
     configured: true,
     authenticated: false,
     operatorName: null,
+    operatorUsername: null,
+    operatorType: null,
   });
   assert.equal((await fetch(`${baseUrl}/api/health`)).status, 200);
   assert.equal((await fetch(`${baseUrl}/api/tickets`)).status, 401);
@@ -48,6 +50,8 @@ test("the entire API requires an operator session while health and login remain 
     configured: true,
     authenticated: true,
     operatorName: "Test Operatore",
+    operatorUsername: testOperatorEnv.CONTROL_TOWER_USERNAME,
+    operatorType: { id: "l2", label: "Operatore L2" },
   });
   const ticketsResponse = await fetch(`${baseUrl}/api/tickets`, { headers: { cookie } });
   assert.equal(ticketsResponse.status, 200);
@@ -64,7 +68,25 @@ test("protected API access fails closed when backend operator credentials are mi
     configured: false,
     authenticated: false,
     operatorName: null,
+    operatorUsername: null,
+    operatorType: null,
   });
   const protectedResponse = await fetch(`${baseUrl}/api/configuration/operational`);
   assert.equal(protectedResponse.status, 503);
+});
+
+test("the local a.dimeglio profile separates the display name from the username", async () => {
+  const { baseUrl } = await startApp({
+    ...testOperatorEnv, CONTROL_TOWER_USERNAME: "a.dimeglio", CONTROL_TOWER_OPERATOR_NAME: undefined,
+  });
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "a.dimeglio", password: testOperatorEnv.CONTROL_TOWER_PASSWORD }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    authenticated: true, operatorName: "Agostino Di Meglio", operatorUsername: "a.dimeglio",
+    operatorType: { id: "l2", label: "Operatore L2" },
+  });
 });

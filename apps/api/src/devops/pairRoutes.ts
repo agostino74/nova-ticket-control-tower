@@ -6,10 +6,11 @@ import { requireApplicationSession } from "../auth/operatorSession";
 import { getOperationalConfiguration } from "../config/operational";
 import { getTicket } from "../tickets/repository";
 import {
-  addAzureDevOpsTag, AzureDevOpsError, browserWorkItemUrl, createAzureDevOpsWorkItem, projectKey,
+  alignAzureDevOpsWorkItem, attachAzureDevOpsImages, AzureDevOpsError, browserWorkItemUrl, createAzureDevOpsWorkItem, getAzureDevOpsSeverity, projectKey,
   readAzureDevOpsFields, recoverAzureDevOpsWorkItem,
 } from "./azureDevOps";
 import { isDevOpsWorkItemDetached } from "./detachedWorkItems";
+import { readTicketDevOpsImages, registerDevOpsImageRoutes } from "./imageRoutes";
 import { matchesProject } from "./recoverTcsLinks";
 
 type TargetKey = "primary" | "sogei";
@@ -117,6 +118,7 @@ export function registerAzureDevOpsPairRoute(
   app: Express, db: Database.Database, env: NodeJS.ProcessEnv, request: typeof fetch,
 ): void {
   const pending = new Set<number>();
+  registerDevOpsImageRoutes(app, db, env, pending);
   app.post("/api/tickets/:id/devops/pair", requireApplicationSession(env), async (req, res, next) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: "ID ticket non valido." });
@@ -150,18 +152,17 @@ export function registerAzureDevOpsPairRoute(
       }
       pending.add(id);
       locked = true;
-      const tcsWasDetached = db.prepare(`
-        SELECT 1 FROM ticket_devops_detached WHERE ticket_id = ? AND target_key = 'primary' AND project_key = ?
-      `).get(id, projectKey(tcs.projectUrl));
+      const tcsSeverity = getAzureDevOpsSeverity(ticket, tcs);
+      const sogeiSeverity = getAzureDevOpsSeverity(ticket, sogei);
       const sogeiCiId = Number(extractSogeiId(ticket.contracts_ci));
       const currentSogei = readLink(db, id, "sogei");
-      if (tcsWasDetached && (!currentSogei || (currentSogei.status === "failed" && !currentSogei.work_item_id))
+      if ((!currentSogei || (currentSogei.status === "failed" && !currentSogei.work_item_id))
         && Number.isSafeInteger(sogeiCiId) && sogeiCiId > 0
         && !isDevOpsWorkItemDetached(db, id, "sogei", sogei.projectUrl, sogeiCiId)) {
         stage = "SOGEI";
         const fields = await readAzureDevOpsFields(sogei.projectUrl, [sogeiCiId], ["System.TeamProject"], sogeiToken, request);
         if (!matchesProject(fields.get(sogeiCiId), sogei.projectUrl)) {
-          throw new AzureDevOpsError("Il BUG SOGEI in Contratti CI non è verificabile. Aggiorna gli stati DevOps prima di ricreare il BUG mancante.");
+          throw new AzureDevOpsError("Il BUG SOGEI in Contratti CI non è verificabile nel progetto configurato. Verifica il riferimento prima di completare il collegamento.");
         }
         const now = new Date().toISOString();
         db.prepare(`
@@ -170,7 +171,7 @@ export function registerAzureDevOpsPairRoute(
           VALUES (?, 'sogei', 'created', ?, ?, ?, ?, ?, 1)
           ON CONFLICT(ticket_id, target_key) DO UPDATE SET status = 'created', work_item_id = excluded.work_item_id,
             work_item_url = excluded.work_item_url, project_url = excluded.project_url, updated_at = excluded.updated_at,
-            relink_required = 1, error_message = NULL
+            relink_required = 1, error_message = NULL, correlation_tag = NULL
           WHERE ticket_devops_links.status = 'failed' AND ticket_devops_links.work_item_id IS NULL
         `).run(id, String(sogeiCiId), browserWorkItemUrl(sogei.projectUrl, sogeiCiId), sogei.projectUrl, now, now);
       }
@@ -178,13 +179,27 @@ export function registerAzureDevOpsPairRoute(
       const tcsItem = await ensureWorkItem(db, ticket, "primary", tcs, tcsToken, request);
       stage = "SOGEI";
       const sogeiItem = await ensureWorkItem(db, ticket, "sogei", sogei, sogeiToken, request, [`TCS_${tcsItem.id}`]);
-      if (readLink(db, id, "sogei")?.relink_required) {
-        await addAzureDevOpsTag(sogei, sogeiItem.id, `TCS_${tcsItem.id}`, sogeiToken, request);
-      }
       stage = "Collegamento TCS";
-      await addAzureDevOpsTag(tcs, tcsItem.id, `SOGEI_${sogeiItem.id}`, tcsToken, request);
-      db.prepare("UPDATE ticket_devops_links SET linked_at = ?, relink_required = 0 WHERE ticket_id = ? AND target_key = 'sogei'")
-        .run(new Date().toISOString(), id);
+      const tcsMarker = readLink(db, id, "primary")?.correlation_tag;
+      await alignAzureDevOpsWorkItem(tcs, tcsItem.id, [`SOGEI_${sogeiItem.id}`], tcsToken, request, {
+        correlationTag: tcsMarker, severity: tcsSeverity,
+      });
+      stage = "Collegamento SOGEI";
+      const sogeiMarker = readLink(db, id, "sogei")?.correlation_tag;
+      await alignAzureDevOpsWorkItem(sogei, sogeiItem.id, [`TCS_${tcsItem.id}`], sogeiToken, request, {
+        correlationTag: sogeiMarker, severity: sogeiSeverity,
+      });
+      const images = readTicketDevOpsImages(db, id);
+      stage = "Immagini TCS";
+      await attachAzureDevOpsImages(tcs, tcsItem.id, images, tcsToken, request);
+      stage = "Immagini SOGEI";
+      await attachAzureDevOpsImages(sogei, sogeiItem.id, images, sogeiToken, request);
+      db.transaction(() => {
+        db.prepare("UPDATE ticket_devops_links SET linked_at = ?, relink_required = 0 WHERE ticket_id = ? AND target_key = 'sogei'")
+          .run(new Date().toISOString(), id);
+        db.prepare("UPDATE ticket_devops_links SET correlation_tag = NULL WHERE ticket_id = ?")
+          .run(id);
+      })();
       return res.json(state());
     } catch (error) {
       try {

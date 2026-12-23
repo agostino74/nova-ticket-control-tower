@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AzureDevOpsConfiguration } from "@nova/shared";
-import { AzureDevOpsError, createAzureDevOpsWorkItem } from "./azureDevOps";
+import { getDefaultOperationalConfiguration } from "../config/operational";
+import { AzureDevOpsError, createAzureDevOpsWorkItem, getAzureDevOpsSeverity } from "./azureDevOps";
 
 const configuration: AzureDevOpsConfiguration = {
   projectUrl: "https://dev.azure.com/nova/project",
@@ -29,7 +30,7 @@ test("Azure DevOps work item uses configured fields, escaped description, severi
     number: "RITM1234567",
     title: "Erro di test",
     description: "<script>alert(1)</script>\n& dettagli",
-    urgency: "1 - High",
+    priority: "1 - Critical",
   }, configuration, "test-pat", request);
 
   assert.equal(result.id, 742);
@@ -45,11 +46,11 @@ test("Azure DevOps work item uses configured fields, escaped description, severi
     { op: "add", path: "/fields/System.Title", value: "Erro di test" },
     { op: "add", path: "/fields/Microsoft.VSTS.TCM.ReproSteps", value: "<div>&lt;script&gt;alert(1)&lt;/script&gt;<br/>&amp; dettagli</div>" },
     { op: "add", path: "/fields/Microsoft.VSTS.Common.Severity", value: "2 - High" },
-    { op: "add", path: "/fields/System.Tags", value: "SERVICE_NOW; PRESIDIO_NOVA; RITM1234567" },
+    { op: "add", path: "/fields/System.Tags", value: "SERVICE_NOW; PRESIDIO_NOVA; RITM1234567; NON_IN_GARANZIA" },
   ]);
 });
 
-test("Azure DevOps work item rejects unsupported ServiceNow urgency before sending", async () => {
+test("Azure DevOps work item rejects unsupported ServiceNow priority before sending", async () => {
   let called = false;
   const request: typeof fetch = async () => {
     called = true;
@@ -61,14 +62,14 @@ test("Azure DevOps work item rejects unsupported ServiceNow urgency before sendi
       number: "RITM1234567",
       title: "Errore di test",
       description: "",
-      urgency: "Urgente",
+      priority: "Non specificata",
     }, configuration, "test-pat", request),
     AzureDevOpsError,
   );
   assert.equal(called, false);
 });
 
-test("Azure DevOps work item maps ServiceNow urgency 4 to the configured low severity", async () => {
+test("Azure DevOps work item maps ServiceNow priority 4 to the configured low severity", async () => {
   let requestInit: RequestInit | undefined;
   const request: typeof fetch = async (_input, init) => {
     requestInit = init;
@@ -77,13 +78,24 @@ test("Azure DevOps work item maps ServiceNow urgency 4 to the configured low sev
 
   await createAzureDevOpsWorkItem({
     number: "RITM0427686",
-    title: "Test urgenza bassa",
+    title: "Test priorità bassa",
     description: "",
-    urgency: "4 - Bassa",
+    priority: "4 - Bassa",
   }, configuration, "test-pat", request);
 
   const fields = JSON.parse(String(requestInit?.body)) as Array<{ path: string; value: string }>;
   assert.equal(fields.find(({ path }) => path === "/fields/Microsoft.VSTS.Common.Severity")?.value, "4 - Low");
+});
+
+test("TCS and SOGEI map ServiceNow priority levels to the matching severity levels by default", () => {
+  const { azureDevOps, azureDevOpsSogei } = getDefaultOperationalConfiguration();
+  for (const [priority, expected] of [
+    ["1 - Critica", "1 - Critical"], ["2 - Alta", "2 - High"],
+    ["3 - Moderate", "3 - Medium"], ["4 - Bassa", "4 - Low"],
+  ]) {
+    assert.equal(getAzureDevOpsSeverity({ priority }, azureDevOps), expected);
+    assert.equal(getAzureDevOpsSeverity({ priority }, azureDevOpsSogei), expected);
+  }
 });
 
 test("Azure DevOps transport failure marks the result as uncertain", async () => {
@@ -95,7 +107,7 @@ test("Azure DevOps transport failure marks the result as uncertain", async () =>
       number: "RITM1234567",
       title: "Errore di test",
       description: "",
-      urgency: "2",
+      priority: "2 - High",
     }, configuration, "test-pat", request),
     (error: unknown) => error instanceof AzureDevOpsError && error.outcomeUnknown,
   );

@@ -1,4 +1,4 @@
-import type { ClosedTicketHistoryEntry } from "@nova/shared";
+import { TICKET_SEARCH_FIELDS, type ClosedTicketHistoryEntry, type Ticket } from "@nova/shared";
 
 export interface TicketHistoryFilters {
   search: string;
@@ -32,7 +32,8 @@ export function filterClosedTicketHistory(
   const before = localDateBoundary(filters.closedTo, true);
 
   return tickets.filter((ticket) => {
-    const searchableText = [ticket.number, ticket.title, ticket.description, ticket.nova_module]
+    const searchableFields: Partial<Ticket> = ticket;
+    const searchableText = TICKET_SEARCH_FIELDS.map((field) => searchableFields[field])
       .join(" ").toLocaleLowerCase("it");
     if (!searchTerms.every((term) => searchableText.includes(term))) return false;
     if (filters.closedFrom || filters.closedTo) {

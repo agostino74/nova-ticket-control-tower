@@ -116,14 +116,23 @@ test("keeps application ownership when the ServiceNow assigned-to value changes 
   db.close();
 });
 
-test("imports and persists the distributor field in the ticket data", () => {
+test("clears a stale XLSX distributor outside vendor waiting and records both changes", () => {
   const db = new Database(":memory:");
   migrateDatabase(db);
-  replaceServiceNowOperationalData(db, [{ ...record, distributor: "SOGEI" }]);
+  const waiting = { ...record, state: "Attesa Distributore", distributor: "SOGEI" };
+  const first = replaceServiceNowOperationalData(db, [waiting]);
+  assert.equal(first.records[0].distributor, "SOGEI");
 
-  const ticket = db.prepare("SELECT distributor FROM tickets WHERE sys_id = ?")
-    .get(record.sys_id) as { distributor: string };
-  assert.equal(ticket.distributor, "SOGEI");
+  const latest = replaceServiceNowOperationalData(db, [{ ...waiting, state: "Attesa Utente" }]);
+  assert.equal(latest.records[0].distributor, "");
+  const ticket = db.prepare("SELECT servicenow_status, distributor FROM tickets WHERE sys_id = ?").get(record.sys_id);
+  assert.deepEqual(ticket, { servicenow_status: "Attesa Utente", distributor: "" });
+  assert.deepEqual(getServiceNowImportHistory(db).imports[0].changes.map(
+    ({ field_name, old_value, new_value }) => [field_name, old_value, new_value],
+  ), [
+    ["state", "Attesa Distributore", "Attesa Utente"],
+    ["distributor", "SOGEI", ""],
+  ]);
   db.close();
 });
 

@@ -9,7 +9,7 @@ import { zipSync, strToU8 } from "fflate";
 import { after, before, test } from "node:test";
 import type { TicketEvent } from "@nova/shared";
 import { createApp } from "../app";
-import { openDatabase } from "../db/database";
+import { migrateDatabase, openDatabase } from "../db/database";
 import { seedDatabase } from "../db/seed";
 import { loginTestOperator, testOperatorEnv } from "../testOperatorSession";
 import { listClosedTicketHistory, listTickets } from "./repository";
@@ -81,14 +81,22 @@ async function workbookBuffer(internalGroup = "NOVA L3 ADS", tag = "NO_GAR"): Pr
   )));
 }
 
-test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on invalid input", async () => {
+test("uploads an XLSX snapshot, retains previously imported tickets, and rejects invalid input", async () => {
+  const lastXlsxImport = async () => {
+    const response = await fetch(`${baseUrl}/api/servicenow/queue/snapshot/last-xlsx-import`, {
+      headers: { cookie: operatorCookie },
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.deepEqual(await lastXlsxImport(), { imported_at: null });
   const noFiles = await fetch(`${baseUrl}/api/servicenow/queue/snapshot/import-latest-download`, {
     method: "POST",
     headers: { cookie: operatorCookie },
   });
   assert.deepEqual(await noFiles.json(), { status: "no_files" });
 
-  replaceServiceNowQueueSnapshot(db, [{
+  replaceServiceNowOperationalData(db, [{
     sys_id: "previous",
     number: "RITM0000001",
     title: "Snapshot precedente",
@@ -104,6 +112,12 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
     assigned_to: "",
     contracts_ci: "",
   }]);
+  const previous = listTickets(db, {})[0];
+  assert.equal(previous.number, "RITM0000001");
+  db.prepare("UPDATE tickets SET source = 'superseded' WHERE id = ?").run(previous.id);
+  assert.equal(listTickets(db, {}).length, 0);
+  migrateDatabase(db);
+  assert.deepEqual(listTickets(db, {}), [previous]);
 
   const imported = await fetch(`${baseUrl}/api/servicenow/queue/snapshot/import-xlsx`, {
     method: "POST",
@@ -117,27 +131,34 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
   });
   assert.equal(imported.status, 200);
   const payload = await imported.json() as ReturnType<typeof getServiceNowQueueSnapshot>;
+  assert.ok(payload.imported_at);
+  assert.deepEqual(await lastXlsxImport(), { imported_at: payload.imported_at });
   assert.equal(payload.record_count, 1);
   assert.equal(payload.records[0].number, "RITM0426954");
   assert.equal(payload.records[0].state, "Completato");
   assert.equal(payload.records[0].urgency, "1 - Alta");
   assert.equal(payload.records[0].description, "Testo completo\nsu due righe");
   assert.equal(payload.records[0].requester, "Giammarco Reale");
-  assert.equal(payload.records[0].distributor, "SOGEI");
+  assert.equal(payload.records[0].distributor, "");
   assert.equal(payload.records[0].tag, "NO_GAR");
-  const operationalTickets = listTickets(db, {});
+  const operationalTickets = listTickets(db, {}).filter((ticket) => ticket.id !== previous.id);
+  const previousDetail = await fetch(`${baseUrl}/api/tickets/${previous.id}`, {
+    headers: { cookie: operatorCookie },
+  });
+  assert.equal(previousDetail.status, 200);
+  assert.deepEqual(listTickets(db, {}).find((ticket) => ticket.id === previous.id), previous);
   assert.equal(operationalTickets.length, 1);
   assert.equal(operationalTickets[0].source, "servicenow");
   assert.equal(operationalTickets[0].l2_monitoring_status, "closed");
   assert.equal(operationalTickets[0].servicenow_status, "Chiuso");
   assert.equal(operationalTickets[0].assignment_group, "ASSISTENZA NOVA L2 ADS");
   assert.equal(operationalTickets[0].internal_group, "NOVA L3 ADS");
-  assert.equal(operationalTickets[0].distributor, "SOGEI");
+  assert.equal(operationalTickets[0].distributor, "");
   assert.equal(operationalTickets[0].l3_group, "NOVA L3 ADS");
   assert.equal(operationalTickets[0].priority, "2 - High");
   assert.equal(operationalTickets[0].urgency, "1 - Alta");
   assert.equal(operationalTickets[0].tag, "NO_GAR");
-  assert.equal(operationalTickets[0].sla_metrics.configured, false);
+  assert.equal("sla_metrics" in operationalTickets[0], false);
 
   const olderFile = path.join(downloadDirectory, "sc_req_item.xlsx");
   const newerFile = path.join(downloadDirectory, "sc_req_item (1).xlsx");
@@ -184,15 +205,30 @@ test("uploads an XLSX snapshot and leaves the previous snapshot unchanged on inv
   assert.equal(invalid.status, 400);
   const updatedRecords = [{ ...payload.records[0], internal_group: "SOGEI ADS", tag: "GAR" }];
   assert.deepEqual(getServiceNowQueueSnapshot(db).records, updatedRecords);
-  assert.equal(listTickets(db, {}).length, 1);
+  assert.equal(listTickets(db, {}).length, 2);
   assert.ok(listClosedTicketHistory(db)[0]?.closed_at);
 
   replaceServiceNowOperationalData(db, [{ ...updatedRecords[0], state: "Chiuso" }]);
-  assert.equal(listTickets(db, {})[0].l2_monitoring_status, "closed");
+  assert.equal(listTickets(db, {}).find((ticket) => ticket.id === operationalTickets[0].id)?.l2_monitoring_status, "closed");
   assert.equal(listClosedTicketHistory(db).length, 1);
   assert.equal(
     (db.prepare("SELECT count(*) AS count FROM ticket_events WHERE event_type = 'imported_closed'")
       .get() as { count: number }).count,
     1,
   );
+  const ticketId = operationalTickets[0].id;
+  for (const [state, reopened, reopenings] of [
+    ["Attivo", true, 1], ["Attesa Utente", true, 1], ["Completato", false, 1],
+    ["Attivo", true, 2], ["Completato", false, 2],
+  ] as const) {
+    replaceServiceNowOperationalData(db, [{ ...updatedRecords[0], state }]);
+    const sla = listTickets(db, {}).find((ticket) => ticket.id === ticketId)?.service_sla;
+    assert.equal(sla?.reopened, reopened);
+    assert.equal(sla?.reopenings, reopenings);
+    if (state === "Completato") assert.equal(listClosedTicketHistory(db).find(({ id }) => id === ticketId)?.reopenings, reopenings);
+  }
+  const lastXlsxSnapshot = getServiceNowQueueSnapshot(db);
+  assert.deepEqual(await lastXlsxImport(), { imported_at: lastXlsxSnapshot.imported_at });
+  replaceServiceNowQueueSnapshot(db, lastXlsxSnapshot.records);
+  assert.deepEqual(await lastXlsxImport(), { imported_at: lastXlsxSnapshot.imported_at });
 });

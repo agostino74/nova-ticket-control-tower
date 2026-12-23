@@ -3,7 +3,7 @@ import { MONITORING_FLAGS, type MonitoredTicket, type OperationalSummary } from 
 export function makeMonitoredTicket(
   id: number,
   flagOverrides: Partial<MonitoredTicket["monitoring_flags"]> = {},
-  score = 0,
+  _score = 0,
 ): MonitoredTicket {
   const monitoringFlags = Object.fromEntries(MONITORING_FLAGS.map((flag) => [flag, false])) as MonitoredTicket["monitoring_flags"];
   return {
@@ -40,7 +40,6 @@ export function makeMonitoredTicket(
     next_action_owner: "Agostino Di Meglio",
     next_check_at: "2026-11-11T15:00:00.000Z",
     next_action_status: "regular",
-    sla_due_at: "2026-11-11T17:00:00.000Z",
     servicenow_status: "Resolved",
     l2_monitoring_status: "awaiting_l2_verification",
     status_since: "2026-11-11T09:00:00.000Z",
@@ -48,26 +47,12 @@ export function makeMonitoredTicket(
     created_at: "2026-11-10T09:00:00.000Z",
     updated_at: "2026-11-11T10:00:00.000Z",
     monitoring_flags: { ...monitoringFlags, ...flagOverrides },
-    sla_metrics: {
-      mode: "DEMO",
-      configured: true,
-      level: "Medium",
-      target_hours: 24,
-      elapsed_hours: 12,
-      remaining_hours: 12,
-      consumed_percent: 50,
-      due_at: "2026-11-11T17:00:00.000Z",
-      at_risk: false,
-      breached: false,
-    },
-    operational_attention_score: score,
     attention_reasons: flagOverrides.waiting_l2_verification ? ["Verifica L2 richiesta"] : [],
   };
 }
 
 export const demoOperationalSummary: OperationalSummary = {
   generated_at: "2026-11-11T12:00:00.000Z",
-  monitoring_mode: "DEMO",
   configuration: {
     timezone: "Europe/Rome",
     inactive_after_hours: 24,
@@ -75,22 +60,6 @@ export const demoOperationalSummary: OperationalSummary = {
     waiting_l2_verification_after_hours: 8,
     next_check_reminder_hours: 2,
     retest_overdue_grace_hours: 0,
-    sla_risk_threshold_percent: 80,
-    sla_target_hours: { Critical: 4, High: 8, Medium: 24, Low: 72 },
-    attention_score_weights: {
-      action_overdue: 40,
-      action_missing: 15,
-      planning_incomplete: 10,
-      waiting_l3: 10,
-      waiting_l2_verification: 20,
-      retest_due_today: 20,
-      retest_overdue: 40,
-      next_check_reminder: 10,
-      verification_failed: 30,
-      inactive_ticket: 20,
-      sla_at_risk: 30,
-      sla_breached: 50,
-    },
   },
   open_l2: 1,
   action_overdue: 0,
@@ -103,6 +72,4 @@ export const demoOperationalSummary: OperationalSummary = {
   next_check_reminder: 0,
   verification_failed: 0,
   inactive_ticket: 0,
-  sla_demo_at_risk: 0,
-  sla_demo_breached: 0,
 };

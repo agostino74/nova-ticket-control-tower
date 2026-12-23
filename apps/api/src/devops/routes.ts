@@ -6,6 +6,8 @@ import { requireOperatorSession } from "../auth/operatorSession";
 import { AzureDevOpsError, createAzureDevOpsWorkItem } from "./azureDevOps";
 import { registerAzureDevOpsPairRoute } from "./pairRoutes";
 import { registerDevOpsStateRoute } from "./stateRoutes";
+import { registerDevOpsTagRoutes } from "./tagRoutes";
+import { registerDevOpsDataRoutes } from "./dataRoutes";
 
 const targetKey = "primary";
 
@@ -27,6 +29,8 @@ export function registerAzureDevOpsRoutes(
   request: typeof fetch = fetch,
 ): void {
   registerAzureDevOpsPairRoute(app, db, env, request);
+  registerDevOpsTagRoutes(app, db, env, request);
+  registerDevOpsDataRoutes(app, db, env, request);
   registerDevOpsStateRoute(app, db, env, request, "tcs");
   registerDevOpsStateRoute(app, db, env, request, "sogei");
   app.post("/api/tickets/:id/devops", requireOperatorSession(env), async (req: Request, res: Response, next: NextFunction) => {

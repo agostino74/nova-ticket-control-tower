@@ -42,6 +42,7 @@ const editableTicket = z.object({
   ado_id: z.string().trim().nullable().optional(),
   release: z.string().trim().nullable().optional(),
   next_action: z.string().trim().nullable().optional(),
+  quick_note: z.string().trim().nullable().optional().transform((value) => value === "" ? null : value),
   next_action_owner: z.string().trim().nullable().optional(),
   next_action_category: z.enum(NEXT_ACTION_CATEGORIES).nullable().optional(),
   next_check_at: z.string().datetime().nullable().optional(),
@@ -83,12 +84,12 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
         INSERT INTO tickets (
           sys_id, number, title, description, site, nova_module, function_name, reporter,
           opened_at, category, subcategory, environment, impact, urgency, priority, severity,
-          l2_assignee, sla_due_at, servicenow_status, servicenow_status_since, l2_monitoring_status,
+          l2_assignee, servicenow_status, servicenow_status_since, l2_monitoring_status,
           status_since, last_activity_at, created_at, updated_at, source
         ) VALUES (
           @sys_id, @number, @title, @description, @site, @nova_module, @function_name, @reporter,
           @opened_at, @category, @subcategory, @environment, @impact, @urgency, @priority, @severity,
-          @l2_assignee, '', @servicenow_status, @now, 'new', @now, @now, @now, @now, 'manual'
+          @l2_assignee, @servicenow_status, @now, 'new', @now, @now, @now, @now, 'manual'
         )
       `).run({
         ...input,
@@ -184,6 +185,7 @@ export function registerTicketRoutes(app: Express, db: Database.Database): void 
         VALUES (?, ?, NULL, NULL, ?, 'Operatore L2', ?)
       `);
       const actionLabels: Record<string, string> = {
+        quick_note: "Nota veloce",
         next_action: "Prossima azione",
         next_action_owner: "Responsabile prossima azione",
         next_action_category: "Categoria prossima azione",

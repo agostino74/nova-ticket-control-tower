@@ -18,7 +18,7 @@ data/        Database SQLite locale (creato all'avvio)
 docs/        Documentazione funzionale e architetturale
 ```
 
-Il modello distingue `servicenow_status` da `l2_monitoring_status`; le transizioni operative L2 e la timeline sono gestite dal backend. I calcoli di monitoraggio sono eseguiti esclusivamente dal backend. I ticket importati alimentano le code e i KPI operativi; i KPI SLA DEMO non sono applicati ai record importati perché il file non contiene i dati SLA.
+Il modello distingue `servicenow_status` da `l2_monitoring_status`; le transizioni operative L2 e la timeline sono gestite dal backend. I calcoli di monitoraggio e delle fasi TRRA/TROI sono eseguiti esclusivamente dal backend. Gli SLA vengono ricostruiti dallo storico degli import ServiceNow usando le soglie operative configurate per priorità.
 
 ## Prerequisiti e installazione
 
@@ -64,17 +64,19 @@ npm run build
 
 `npm test` esegue i test backend e frontend, inclusi i percorsi end-to-end Playwright della dashboard. La build completa i pacchetti shared, API e frontend. I test end-to-end avviano servizi locali e richiedono un browser Chromium/Edge/Chrome installato e rilevabile da Playwright.
 
-## Configurazione e dati DEMO
+L'header mostra la versione del tag Git più vicino al commit usato per avviare o compilare il frontend. La dicitura **Sviluppo** identifica una build con commit successivi al tag o modifiche locali ai file tracciati. Per una release, crea un tag nel formato `v1.3` sul commit da pubblicare ed esegui la build da quel tag. Quando la pipeline compila da un archivio senza metadati Git, passa il tag della release con `NOVA_RELEASE_TAG`.
 
-La configurazione del monitoraggio è in `apps/api/config/monitoring.demo.json`. La modalità è esplicitamente DEMO: gli SLA sono soglie illustrative per priorità (Critical 4h, High 8h, Medium 24h, Low 72h), con rischio dal consumo dell'80% e inattività oltre 24h. Questi valori non sono SLA contrattuali né policy ufficiali. Il backend fornisce flag, score, ragioni e metriche alla UI.
+## Configurazione e dati demo
 
-Il seed in `apps/api/src/db/seed.ts` contiene esempi sintetici per SLA superato/a rischio, azione scaduta, pianificazione mancante/incompleta, attesa L3, verifica L2, retest odierno, verifica KO e ticket regolare. Alcuni ticket sono assegnati all'operatore demo Agostino Di Meglio, altri a operatori differenti per provare il filtro personale. Non inserire dati reali o sensibili nel DB demo.
+Le soglie di TRRA e TROI per ogni priorità, il calendario e le festività sono configurabili in **Impostazioni → Monitoraggio** e persistono in SQLite. Sono regole operative interne della Control Tower; non sono una lettura dei record SLA contrattuali di ServiceNow.
+
+Il seed in `apps/api/src/db/seed.ts` contiene esempi sintetici per azioni scadute, pianificazione mancante/incompleta, attesa L3, verifica L2, retest odierno, verifica KO e ticket regolare. Alcuni ticket sono assegnati all'operatore demo Agostino Di Meglio, altri a operatori differenti per provare il filtro personale. Non inserire dati reali o sensibili nel DB demo.
 
 ## Snapshot ServiceNow in sola lettura
 
-La pagina **Importazioni ServiceNow** importa l'esportazione XLSX `sc_req_item` e aggiorna sia lo snapshot sia la Control Tower operativa. Viene letto il primo foglio. Sono richieste le colonne `Numero`, `Priorità`, `Urgenza`, `Stato`, `Breve descrizione` e `Aperto`; le altre colonne usate (`Requester`, `Gruppo assegnatario`, `Gruppo Interno`, `Assegnato a`, `Descrizione`, `Contratti CI`) sono facoltative e le colonne aggiuntive vengono ignorate. Urgenza viene mantenuta distinta da Impatto e Priorità ed è il valore usato per calcolare la Severity su Azure DevOps. Il gruppo assegnatario identifica la coda L1/L2, mentre il gruppo interno è il sottogruppo L3. I nuovi ticket entrano in stato L2 "Da prendere in carico"; lo stato ServiceNow resta separato. L'importazione valida il file prima di sostituire i ticket demo visibili; in caso di errore o duplicati, i dati precedenti restano disponibili. Il limite è 15 MB e 5.000 ticket.
+La pagina **Importazioni ServiceNow** importa l'esportazione XLSX `sc_req_item` e aggiorna sia lo snapshot sia la Control Tower operativa. Viene letto il primo foglio. Sono richieste le colonne `Numero`, `Priorità`, `Urgenza`, `Stato`, `Breve descrizione` e `Aperto`; le altre colonne usate (`Requester`, `Gruppo assegnatario`, `Gruppo Interno`, `Assegnato a`, `Descrizione`, `Contratti CI`) sono facoltative e le colonne aggiuntive vengono ignorate. Il campo **Priorità** importato determina la Severity attesa su Azure DevOps. Il gruppo assegnatario identifica la coda L1/L2, mentre il gruppo interno è il sottogruppo L3. I nuovi ticket entrano in stato L2 "Da prendere in carico"; lo stato ServiceNow resta separato. L'importazione valida il file prima di sostituire i ticket demo visibili; in caso di errore o duplicati, i dati precedenti restano disponibili. Il limite è 15 MB e 5.000 ticket.
 
-L'import XLSX aggiorna i ticket importati per numero ServiceNow, senza cancellare la timeline locale. I ticket non più presenti nell'ultimo XLSX vengono archiviati dalla vista operativa; i dati demo sono nascosti e conservati nel DB per preservare le relazioni storiche. Le soglie SLA sono DEMO e non vengono applicate ai ticket importati, perché l'esportazione non include gli SLA.
+L'import XLSX aggiunge o aggiorna i ticket presenti nel file, conservando la timeline locale. I ticket importati in precedenza e assenti dal nuovo file restano consultabili con gli ultimi dati disponibili. I dati demo sono nascosti e conservati nel DB per preservare le relazioni storiche. Il backend ricostruisce TRRA e TROI dai cambi di stato e gruppo osservati negli import, applicando le soglie e il calendario configurati.
 
 In **Importazioni ServiceNow**, **Aggiorna da file XLSX** cerca nella cartella `Downloads` dell'utente che esegue l'API i file `sc_req_item.xlsx` e `sc_req_item (N).xlsx`, seleziona il più recente in base alla data di modifica e lo importa solo se è più recente dell'ultimo file importato. Nome e data dell'ultimo XLSX importato vengono salvati nel database, così il confronto resta valido dopo il riavvio. Se la cartella è diversa da quella predefinita (ad esempio per un reindirizzamento OneDrive), impostare `SERVICENOW_DOWNLOADS_DIR` sul backend e riavviare l'API. Il pulsante **Importa altro file XLSX…** mantiene l'importazione manuale.
 
@@ -88,15 +90,15 @@ Configurare il backend con:
 
 Il token deve avere permessi di sola lettura limitati ai record/campi necessari. Il backend non invia richieste di modifica a ServiceNow. Dopo aver configurato le variabili e riavviato l'API, selezionare **Aggiorna da ServiceNow**. Il token è usato solo lato server; se scade o viene revocato, l'import segnala l'errore e conserva l'ultimo snapshot riuscito. L'app non esegue il rinnovo OAuth automatico.
 
-Lo snapshot mostra i valori ServiceNow senza dedurre stati NOVA o applicare gli SLA DEMO. La corrispondenza con il workflow e gli SLA operativi va validata prima di inserirli nella Control Tower.
+Lo snapshot mostra i valori ServiceNow senza dedurre stati NOVA. Le fasi SLA sono calcolate separatamente dal backend usando lo storico degli import.
 
 ## Creazione work item Azure DevOps
 
-Dal dettaglio di un ticket operativo importato da ServiceNow, **Crea BUG su TCS e SOGEI** crea e collega i due work item. In **Impostazioni** configura per ciascun ambiente l'URL del progetto, il tipo di work item, i riferimenti dei campi DevOps, i tag e la mappatura Urgenza → Severity. I valori iniziali sono:
+Dal dettaglio di un ticket operativo importato da ServiceNow, **Crea BUG su TCS e SOGEI** crea e collega i due work item. In **Impostazioni** configura per ciascun ambiente l'URL del progetto, il tipo di work item, i riferimenti dei campi DevOps, i tag e la mappatura Priorità → Severity. I valori iniziali sono:
 
 - Breve descrizione → `System.Title`
 - Descrizione → `Microsoft.VSTS.TCM.ReproSteps`
-- Urgenza 1/2/3/4 → Severity `2 - High` / `3 - Medium` / `4 - Low` / `4 - Low`
+- Priorità 1/2/3/4 → Severity `1 - Critical` / `2 - High` / `3 - Medium` / `4 - Low`
 - Tag `SERVICE_NOW`, `PRESIDIO_NOVA` e il numero RITM del ticket
 
 ### Configurazione locale su Windows
@@ -118,7 +120,7 @@ Le variabili valgono solo per quel terminale e i processi avviati da esso. Se l'
 Configurare queste variabili nell'ambiente del processo API e riavviarlo:
 
 - `CONTROL_TOWER_USERNAME` e `CONTROL_TOWER_PASSWORD`: credenziali dell'account operatore locale per accedere all'intera applicazione; la sessione dura 8 ore
-- `CONTROL_TOWER_OPERATOR_NAME`: nome e cognome mostrati nell'header dopo il login; se omesso viene mostrato lo username
+- `CONTROL_TOWER_OPERATOR_NAME`: nominativo mostrato nell'header e in **Impostazioni → Dati utente**. Se omesso, l'account locale `a.dimeglio` mostra **Agostino Di Meglio** e gli altri account mostrano il nome utente.
 - `AZURE_DEVOPS_PAT`: PAT del progetto TCS, con i permessi per leggere, creare e aggiornare i work item.
 - `AZURE_DEVOPS_SOGEI_PAT`: PAT del progetto SOGEI, con i permessi per leggere e creare i work item.
 
@@ -149,7 +151,7 @@ Il flusso operativo è: nuovo ticket → presa in carico e analisi L2 → eventu
 - **Porta API occupata:** impostare `API_PORT` a una porta libera e aggiornare il proxy Vite in `apps/web/vite.config.ts` per la sessione locale.
 - **Database demo già esistente:** il seed non ricrea il DB; se occorre ripartire da zero, arrestare i processi e rinominare/eliminare soltanto il file locale `data/nova.db` (e gli eventuali `-wal`/`-shm` dopo la chiusura). Non farlo se si vogliono conservare dati operativi.
 - **Test browser non trova un browser:** installare Chromium/Edge/Chrome nel sistema e verificare che Playwright lo rilevi.
-- **Errore di configurazione SLA/monitoraggio:** controllare validità e completezza di `apps/api/config/monitoring.demo.json`; il backend rifiuta configurazioni non valide.
+- **Errore di configurazione SLA/monitoraggio:** controllare le soglie, il calendario e le festività in **Impostazioni → Monitoraggio**; il backend rifiuta valori fuori dai limiti configurati.
 
 ## Limitazioni MVP
 
@@ -160,6 +162,6 @@ Il flusso operativo è: nuovo ticket → presa in carico e analisi L2 → eventu
 - Nessuna sincronizzazione di modifiche o stati NOVA verso ServiceNow; l'import è manuale e in sola lettura.
 - Nessuna sincronizzazione bidirezionale con Azure DevOps; i work item vengono creati su richiesta e i successivi aggiornamenti non vengono sincronizzati.
 - Nessuna integrazione notifiche, email, Teams, Power BI o deployment cloud.
-- Le soglie SLA sono DEMO e richiedono validazione organizzativa prima di un uso operativo reale.
+- Le soglie SLA sono configurazioni operative locali; vanno validate rispetto alle regole contrattuali prima di usarle come riferimento ufficiale.
 
 Per i dettagli tecnici vedere [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
