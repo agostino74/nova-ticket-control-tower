@@ -973,16 +973,19 @@ export default function App() {
               <span className="topbar-updated">{lastXlsxImportAt ? `Dati aggiornati alle ${formatFileTimestamp(lastXlsxImportAt)}`
                 : lastXlsxImportAt === null ? "Nessuna importazione XLSX" : "Data ultimo aggiornamento XLSX non disponibile"}</span>
             </div>
-            <button
-              className="button button-secondary"
-              type="button"
-              onClick={() => {
+            <div className="topbar-actions">
+              <button className="button button-secondary topbar-settings-button" type="button"
+                aria-current={page === "configuration" ? "page" : undefined}
+                onClick={() => setPage("configuration")}>
+                <ConsoleIcon name="settings" />Impostazioni
+              </button>
+              <button className="button button-secondary" type="button" onClick={() => {
                 setLogoutError("");
                 void logoutDevOpsOperator().catch((logoutError: unknown) => setLogoutError(getErrorMessage(logoutError)));
-              }}
-            >
-              Esci
-            </button>
+              }}>
+                Esci
+              </button>
+            </div>
           </div>
           {logoutError && <span className="devops-login-error" role="alert">{logoutError}</span>}
         </div>
@@ -995,10 +998,9 @@ export default function App() {
             ["tickets", "Ticket NOVA", "ticket"],
             ["servicenow", "Importazioni ServiceNow", "layers"],
             ["history", "Storico", "history"],
-            ["configuration", "Impostazioni", "settings"],
-            ["consultation", "Consultazione", "dashboard"],
+            ["consultation", "Consultazione", "chart"],
             ["workflow", "Flusso operativo", "flow"],
-            ["sla-workflow", "Flusso SLA", "flow"],
+            ["sla-workflow", "Flusso SLA", "timer"],
           ] as const).map(([destination, label, icon]) => {
             const active = (page === "ticket" ? detailReturnPage : page) === destination;
             return (
@@ -2742,6 +2744,7 @@ function WorkboardPreview({ ticket, devOpsProjectUrl, sogeiTicketUrlBase, action
 }
 
 const consoleIconPaths = {
+  chart: "M3 3v18h18 M7 17v-4h3v4z M12 17V9h3v8z M17 17V5h3v12z",
   dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   ticket: "M21 3h-8L3 13a2 2 0 0 0 0 3l5 5a2 2 0 0 0 3 0L21 11V3z M17.5 6.5h.01",
   user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",
@@ -2749,6 +2752,7 @@ const consoleIconPaths = {
   history: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z M12 7v5l3 2",
   settings: "M10 3h4l.6 2.5 2 .9L19 5l2 3.5-1.8 1.8v3.4l1.8 1.8L19 19l-2.4-1.4-2 .9L14 21h-4l-.6-2.5-2-.9L5 19l-2-3.5 1.8-1.8v-3.4L3 8.5 5 5l2.4 1.4 2-.9z M15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0",
   flow: "M3 6h12m-4-4 4 4-4 4m10 8H9m4-4-4 4 4 4",
+  timer: "M9 2h6m-3 0v3m5.7 2.3L20 5m0 8a8 8 0 1 1-16 0 8 8 0 0 1 16 0zm-8-4v4l2 2",
   plug: "M9 3v5m6-5v5M6 8h12m-1 0v5a5 5 0 0 1-10 0V8m5 10v3",
   chevron: "m9 6 6 6-6 6",
   search: "M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0",
